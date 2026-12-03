@@ -528,11 +528,71 @@ class RiderTripController extends Controller
             |--------------------------------------------------------------------------
             | Duplicate Check
             |--------------------------------------------------------------------------
+            |
+            | Duplicate only when:
+            |
+            | 1. Same Rider
+            | 2. Same Date
+            | 3. Same Direction
+            | 4. Same Shift Time
+            | 5. Booking is not cancelled
+            |
+            | HOME -> WORK:
+            | Check shift_start_time
+            |
+            | WORK -> HOME:
+            | Check shift_end_time
+            |
+            | Example:
+            |
+            | Existing:
+            | 2026-12-05 | home_to_work | 08:00
+            |
+            | New:
+            | 2026-12-05 | home_to_work | 08:00
+            | -> Duplicate
+            |
+            | New:
+            | 2026-12-05 | home_to_work | 10:00
+            | -> Allowed
+            |
             */
 
             foreach (
                 $directions as $direction
             ) {
+
+                /*
+                |--------------------------------------------------------------------------
+                | Get Requested Time
+                |--------------------------------------------------------------------------
+                */
+
+                if (
+                    $direction === 'home_to_work'
+                ) {
+
+                    $requestedTime =
+                        $request->shift_start_time;
+
+                    $timeColumn =
+                        'shift_start_time';
+
+                } else {
+
+                    $requestedTime =
+                        $request->shift_end_time;
+
+                    $timeColumn =
+                        'shift_end_time';
+                }
+
+
+                /*
+                |--------------------------------------------------------------------------
+                | Check Existing Request
+                |--------------------------------------------------------------------------
+                */
 
                 $existing =
                     DB::table(
@@ -554,6 +614,12 @@ class RiderTripController extends Controller
                         $direction
                     )
 
+                    ->whereTime(
+                        $timeColumn,
+                        '=',
+                        $requestedTime
+                    )
+
                     ->whereIn(
                         'allocation_status',
                         [
@@ -572,6 +638,12 @@ class RiderTripController extends Controller
                     ->exists();
 
 
+                /*
+                |--------------------------------------------------------------------------
+                | Duplicate Found
+                |--------------------------------------------------------------------------
+                */
+
                 if ($existing) {
 
                     $directionName =
@@ -580,13 +652,27 @@ class RiderTripController extends Controller
                             : 'Work to Home';
 
 
+                    $formattedTime =
+                        Carbon::createFromFormat(
+                            'H:i',
+                            $requestedTime
+                        )
+                        ->format(
+                            'h:i A'
+                        );
+
+
                     return response()->json([
-                        'status' => false,
+
+                        'status' =>
+                            false,
 
                         'message' =>
                             'You already have a '
                             . $directionName
-                            . ' ride request for this date.',
+                            . ' ride request for this date at '
+                            . $formattedTime
+                            . '.',
 
                     ], 422);
                 }
