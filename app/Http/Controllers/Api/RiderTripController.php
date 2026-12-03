@@ -972,12 +972,17 @@ class RiderTripController extends Controller
     public function myTrips(
         Request $request
     ) {
-
         $user =
             $request->user();
 
 
-        $trips =
+        /*
+        |--------------------------------------------------------------------------
+        | Base Query
+        |--------------------------------------------------------------------------
+        */
+
+        $baseQuery =
             DB::table(
                 'trip_riders as tr'
             )
@@ -1016,6 +1021,10 @@ class RiderTripController extends Controller
 
                 'tr.requested_direction',
 
+                'tr.shift_start_time',
+
+                'tr.shift_end_time',
+
                 'tr.allocation_status',
 
                 'tr.booking_status',
@@ -1024,7 +1033,15 @@ class RiderTripController extends Controller
 
                 'tr.pickup_address',
 
+                'tr.pickup_latitude',
+
+                'tr.pickup_longitude',
+
                 'tr.dropoff_address',
+
+                'tr.dropoff_latitude',
+
+                'tr.dropoff_longitude',
 
                 'tr.distance_miles',
 
@@ -1048,7 +1065,201 @@ class RiderTripController extends Controller
 
                 'driver.full_name as driver_name',
 
-                'dp.profile_photo as driver_photo'
+                'dp.profile_photo as driver_photo',
+
+                'tr.created_at'
+            );
+
+
+        /*
+        |--------------------------------------------------------------------------
+        | Upcoming
+        |--------------------------------------------------------------------------
+        |
+        | Active ride requests / rides.
+        |
+        | Conditions:
+        |
+        | 1. booking_status = confirmed
+        |
+        | 2. allocation_status must be:
+        |       pending
+        |       allocated
+        |       finalized
+        |
+        | 3. Ride date/time must be upcoming:
+        |
+        |    requested_trip_date > today
+        |
+        |    OR
+        |
+        |    requested_trip_date = today
+        |    AND
+        |
+        |    HOME -> WORK
+        |    shift_start_time >= current time
+        |
+        |    WORK -> HOME
+        |    shift_end_time >= current time
+        |
+        |
+        | Example:
+        |
+        | Current Date: 2026-12-03
+        | Current Time: 15:00
+        |
+        | 2026-12-03 | home_to_work | 08:00
+        | -> NOT upcoming
+        |
+        | 2026-12-03 | home_to_work | 17:00
+        | -> Upcoming
+        |
+        | 2026-12-03 | work_to_home | 14:00
+        | -> NOT upcoming
+        |
+        | 2026-12-03 | work_to_home | 18:00
+        | -> Upcoming
+        |
+        | 2026-12-04 | home_to_work | 08:00
+        | -> Upcoming
+        |
+        */
+
+        $now =
+            now(
+                config('app.timezone')
+            );
+
+        $today =
+            $now->toDateString();
+
+        $currentTime =
+            $now->format('H:i:s');
+
+
+        $upcoming =
+            (clone $baseQuery)
+
+            ->where(
+                'tr.booking_status',
+                'confirmed'
+            )
+
+            ->whereIn(
+                'tr.allocation_status',
+                [
+                    'pending',
+                    'allocated',
+                    'finalized',
+                ]
+            )
+
+            ->where(function ($query) use (
+                $today,
+                $currentTime
+            ) {
+
+                /*
+                * Future dates
+                */
+                $query
+                    ->whereDate(
+                        'tr.requested_trip_date',
+                        '>',
+                        $today
+                    )
+
+                    /*
+                    * OR today's future trips
+                    */
+                    ->orWhere(function ($todayQuery) use (
+                        $today,
+                        $currentTime
+                    ) {
+
+                        $todayQuery
+                            ->whereDate(
+                                'tr.requested_trip_date',
+                                $today
+                            )
+
+                            ->where(function ($timeQuery) use (
+                                $currentTime
+                            ) {
+
+                                /*
+                                * Home -> Work
+                                */
+                                $timeQuery
+                                    ->where(function ($q) use (
+                                        $currentTime
+                                    ) {
+
+                                        $q
+                                            ->where(
+                                                'tr.requested_direction',
+                                                'home_to_work'
+                                            )
+
+                                            ->whereTime(
+                                                'tr.shift_start_time',
+                                                '>=',
+                                                $currentTime
+                                            );
+                                    })
+
+                                    /*
+                                    * Work -> Home
+                                    */
+                                    ->orWhere(function ($q) use (
+                                        $currentTime
+                                    ) {
+
+                                        $q
+                                            ->where(
+                                                'tr.requested_direction',
+                                                'work_to_home'
+                                            )
+
+                                            ->whereTime(
+                                                'tr.shift_end_time',
+                                                '>=',
+                                                $currentTime
+                                            );
+                                    });
+                            });
+                    });
+            })
+
+            ->orderBy(
+                'tr.requested_trip_date',
+                'asc'
+            )
+
+            ->orderBy(
+                'tr.created_at',
+                'desc'
+            )
+
+            ->get();
+
+
+        /*
+        |--------------------------------------------------------------------------
+        | Completed
+        |--------------------------------------------------------------------------
+        */
+
+        $completed =
+            (clone $baseQuery)
+
+            ->where(
+                'tr.booking_status',
+                'completed'
+            )
+
+            ->orderByDesc(
+                'tr.requested_trip_date'
             )
 
             ->orderByDesc(
@@ -1058,12 +1269,71 @@ class RiderTripController extends Controller
             ->get();
 
 
+        /*
+        |--------------------------------------------------------------------------
+        | Cancelled
+        |--------------------------------------------------------------------------
+        */
+
+        $cancelled =
+            (clone $baseQuery)
+
+            ->where(
+                'tr.booking_status',
+                'cancelled'
+            )
+
+            ->orderByDesc(
+                'tr.requested_trip_date'
+            )
+
+            ->orderByDesc(
+                'tr.created_at'
+            )
+
+            ->get();
+
+
+        /*
+        |--------------------------------------------------------------------------
+        | Response
+        |--------------------------------------------------------------------------
+        */
+
         return response()->json([
             'status' => true,
-            'data' => $trips,
+
+            'message' =>
+                'Rider trips fetched successfully.',
+
+            'data' => [
+
+                'upcoming' => [
+                    'count' =>
+                        $upcoming->count(),
+
+                    'trips' =>
+                        $upcoming,
+                ],
+
+                'completed' => [
+                    'count' =>
+                        $completed->count(),
+
+                    'trips' =>
+                        $completed,
+                ],
+
+                'cancelled' => [
+                    'count' =>
+                        $cancelled->count(),
+
+                    'trips' =>
+                        $cancelled,
+                ],
+            ],
         ]);
     }
-
 
     /*
     |--------------------------------------------------------------------------
