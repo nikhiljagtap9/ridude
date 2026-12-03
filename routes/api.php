@@ -80,6 +80,16 @@ Route::middleware('auth:sanctum')
             [DriverTripController::class, 'getCommutePlan']
         );
 
+        Route::post(
+            '/commute-plan/edit',
+            [DriverTripController::class, 'editCommuteTrip']
+        );
+
+        Route::post(
+            '/commute-plan/cancel',
+            [DriverTripController::class, 'cancelCommuteTrip']
+        );
+
         Route::get(
             '/my-trip',
             [DriverTripController::class, 'myTrip']

@@ -1409,6 +1409,1164 @@ class DriverTripController extends Controller
         }
     }
 
+
+    public function editCommuteTrip(
+    Request $request,
+    DriverRouteService $routeService
+    ) {
+        try {
+
+            $user =
+                $request->user();
+
+
+            /*
+            |--------------------------------------------------------------------------
+            | Driver Check
+            |--------------------------------------------------------------------------
+            */
+
+            if (
+                !$user ||
+                $user->role !== 'driver'
+            ) {
+
+                return response()->json([
+                    'status' => false,
+                    'message' => 'Driver access only.',
+                ], 403);
+            }
+
+
+            /*
+            |--------------------------------------------------------------------------
+            | Validation
+            |--------------------------------------------------------------------------
+            */
+
+            $request->validate([
+
+                'trip_id' => [
+                    'required',
+                    'integer',
+                    'exists:trips,id',
+                ],
+
+                'state_id' => [
+                    'required',
+                    'integer',
+                    'exists:states,id',
+                ],
+
+                'city_id' => [
+                    'required',
+                    'integer',
+                    'exists:cities,id',
+                ],
+
+                'home_address' => [
+                    'required',
+                    'string',
+                    'max:255',
+                ],
+
+                'home_latitude' => [
+                    'required',
+                    'numeric',
+                    'between:-90,90',
+                ],
+
+                'home_longitude' => [
+                    'required',
+                    'numeric',
+                    'between:-180,180',
+                ],
+
+                'workplace_name' => [
+                    'nullable',
+                    'string',
+                    'max:150',
+                ],
+
+                'workplace_address' => [
+                    'required',
+                    'string',
+                    'max:255',
+                ],
+
+                'workplace_latitude' => [
+                    'required',
+                    'numeric',
+                    'between:-90,90',
+                ],
+
+                'workplace_longitude' => [
+                    'required',
+                    'numeric',
+                    'between:-180,180',
+                ],
+
+                'commute_date' => [
+                    'required',
+                    'date',
+                    'after_or_equal:today',
+                ],
+
+                'shift_time' => [
+                    'required',
+                    'date_format:H:i',
+                ],
+
+                'available_seats' => [
+                    'required',
+                    'integer',
+                    'min:1',
+                    'max:8',
+                ],
+            ]);
+
+
+            /*
+            |--------------------------------------------------------------------------
+            | Trip
+            |--------------------------------------------------------------------------
+            */
+
+            $trip =
+                DB::table('trips')
+
+                ->where(
+                    'id',
+                    $request->trip_id
+                )
+
+                ->where(
+                    'driver_id',
+                    $user->id
+                )
+
+                ->first();
+
+
+            if (!$trip) {
+
+                return response()->json([
+                    'status' => false,
+                    'message' => 'Trip not found.',
+                ], 404);
+            }
+
+
+            /*
+            |--------------------------------------------------------------------------
+            | Only Scheduled Trip
+            |--------------------------------------------------------------------------
+            */
+
+            if (
+                $trip->status !== 'scheduled'
+            ) {
+
+                return response()->json([
+                    'status' => false,
+                    'message' =>
+                        'Only scheduled trips can be edited.',
+                ], 422);
+            }
+
+
+            /*
+            |--------------------------------------------------------------------------
+            | 4 Hour Restriction
+            |--------------------------------------------------------------------------
+            |
+            | Check CURRENT saved trip time.
+            |
+            */
+
+            $existingTripDateTime =
+                Carbon::createFromFormat(
+                    'Y-m-d H:i:s',
+                    $trip->trip_date
+                    . ' '
+                    . $trip->departure_time,
+                    config('app.timezone')
+                );
+
+
+            $now =
+                Carbon::now(
+                    config('app.timezone')
+                );
+
+
+            $editDeadline =
+                $existingTripDateTime
+                    ->copy()
+                    ->subHours(4);
+
+
+            if (
+                $now->greaterThanOrEqualTo(
+                    $editDeadline
+                )
+            ) {
+
+                return response()->json([
+                    'status' => false,
+
+                    'message' =>
+                        'Trip cannot be edited within 4 hours of departure.',
+
+                    'data' => [
+                        'trip_time' =>
+                            $existingTripDateTime
+                                ->format('Y-m-d H:i:s'),
+
+                        'edit_deadline' =>
+                            $editDeadline
+                                ->format('Y-m-d H:i:s'),
+                    ],
+
+                ], 422);
+            }
+
+
+            /*
+            |--------------------------------------------------------------------------
+            | Rider Check
+            |--------------------------------------------------------------------------
+            |
+            | Once rider allocated, driver cannot edit trip.
+            |
+            */
+
+            $hasRiders =
+                DB::table('trip_riders')
+
+                ->where(
+                    'trip_id',
+                    $trip->id
+                )
+
+                ->where(
+                    'booking_status',
+                    '!=',
+                    'cancelled'
+                )
+
+                ->exists();
+
+
+            if ($hasRiders) {
+
+                return response()->json([
+                    'status' => false,
+                    'message' =>
+                        'Trip cannot be edited because riders are already allocated.',
+                ], 422);
+            }
+
+
+            /*
+            |--------------------------------------------------------------------------
+            | City / State
+            |--------------------------------------------------------------------------
+            */
+
+            $cityExists =
+                DB::table('cities')
+
+                ->where(
+                    'id',
+                    $request->city_id
+                )
+
+                ->where(
+                    'state_id',
+                    $request->state_id
+                )
+
+                ->exists();
+
+
+            if (!$cityExists) {
+
+                return response()->json([
+                    'status' => false,
+                    'message' =>
+                        'Selected city does not belong to selected state.',
+                ], 422);
+            }
+
+
+            /*
+            |--------------------------------------------------------------------------
+            | New Trip Date / Time
+            |--------------------------------------------------------------------------
+            */
+
+            $newTripDateTime =
+                Carbon::createFromFormat(
+                    'Y-m-d H:i',
+                    $request->commute_date
+                    . ' '
+                    . $request->shift_time,
+                    config('app.timezone')
+                );
+
+
+            if (
+                $newTripDateTime
+                    ->lessThanOrEqualTo($now)
+            ) {
+
+                return response()->json([
+                    'status' => false,
+                    'message' =>
+                        'Trip date and time must be in the future.',
+                ], 422);
+            }
+
+
+            /*
+            |--------------------------------------------------------------------------
+            | Calculate Route Based On Existing Direction
+            |--------------------------------------------------------------------------
+            */
+
+            if (
+                $trip->direction === 'home_to_work'
+            ) {
+
+                $route =
+                    $routeService->calculate(
+
+                        (float)
+                        $request->home_latitude,
+
+                        (float)
+                        $request->home_longitude,
+
+                        (float)
+                        $request->workplace_latitude,
+
+                        (float)
+                        $request->workplace_longitude
+                    );
+
+            } elseif (
+                $trip->direction === 'work_to_home'
+            ) {
+
+                $route =
+                    $routeService->calculate(
+
+                        (float)
+                        $request->workplace_latitude,
+
+                        (float)
+                        $request->workplace_longitude,
+
+                        (float)
+                        $request->home_latitude,
+
+                        (float)
+                        $request->home_longitude
+                    );
+
+            } else {
+
+                return response()->json([
+                    'status' => false,
+                    'message' => 'Invalid trip direction.',
+                ], 422);
+            }
+
+
+            if (
+                !$route['status']
+            ) {
+
+                return response()->json([
+                    'status' => false,
+                    'message' =>
+                        $route['message']
+                        ?? 'Unable to calculate route.',
+                ], 422);
+            }
+
+
+            DB::beginTransaction();
+
+
+            /*
+            |--------------------------------------------------------------------------
+            | Update Trip
+            |--------------------------------------------------------------------------
+            */
+
+            if (
+                $trip->direction === 'home_to_work'
+            ) {
+
+                $tripData = [
+
+                    'state_id' =>
+                        $request->state_id,
+
+                    'city_id' =>
+                        $request->city_id,
+
+                    'trip_date' =>
+                        $request->commute_date,
+
+                    'departure_time' =>
+                        Carbon::createFromFormat(
+                            'H:i',
+                            $request->shift_time
+                        )->format('H:i:s'),
+
+                    'start_name' =>
+                        'Home',
+
+                    'start_address' =>
+                        $request->home_address,
+
+                    'start_latitude' =>
+                        $request->home_latitude,
+
+                    'start_longitude' =>
+                        $request->home_longitude,
+
+                    'destination_name' =>
+                        $request->workplace_name
+                        ?? 'Work',
+
+                    'destination_address' =>
+                        $request->workplace_address,
+
+                    'destination_latitude' =>
+                        $request->workplace_latitude,
+
+                    'destination_longitude' =>
+                        $request->workplace_longitude,
+
+                    'available_seats' =>
+                        $request->available_seats,
+
+                    'estimated_distance' =>
+                        $route['distance_miles'],
+
+                    'estimated_duration_minutes' =>
+                        $route['duration_minutes'],
+
+                    'route_polyline' =>
+                        $route['polyline']
+                        ?? null,
+
+                    'updated_at' =>
+                        now(),
+                ];
+
+            } else {
+
+                $tripData = [
+
+                    'state_id' =>
+                        $request->state_id,
+
+                    'city_id' =>
+                        $request->city_id,
+
+                    'trip_date' =>
+                        $request->commute_date,
+
+                    'departure_time' =>
+                        Carbon::createFromFormat(
+                            'H:i',
+                            $request->shift_time
+                        )->format('H:i:s'),
+
+                    'start_name' =>
+                        $request->workplace_name
+                        ?? 'Work',
+
+                    'start_address' =>
+                        $request->workplace_address,
+
+                    'start_latitude' =>
+                        $request->workplace_latitude,
+
+                    'start_longitude' =>
+                        $request->workplace_longitude,
+
+                    'destination_name' =>
+                        'Home',
+
+                    'destination_address' =>
+                        $request->home_address,
+
+                    'destination_latitude' =>
+                        $request->home_latitude,
+
+                    'destination_longitude' =>
+                        $request->home_longitude,
+
+                    'available_seats' =>
+                        $request->available_seats,
+
+                    'estimated_distance' =>
+                        $route['distance_miles'],
+
+                    'estimated_duration_minutes' =>
+                        $route['duration_minutes'],
+
+                    'route_polyline' =>
+                        $route['polyline']
+                        ?? null,
+
+                    'updated_at' =>
+                        now(),
+                ];
+            }
+
+
+            DB::table('trips')
+
+                ->where(
+                    'id',
+                    $trip->id
+                )
+
+                ->update(
+                    $tripData
+                );
+
+
+            /*
+            |--------------------------------------------------------------------------
+            | Update Commute Settings
+            |--------------------------------------------------------------------------
+            */
+
+            $settings =
+                DB::table(
+                    'driver_commute_settings'
+                )
+
+                ->where(
+                    'user_id',
+                    $user->id
+                )
+
+                ->where(
+                    'commute_date',
+                    $trip->trip_date
+                )
+
+                ->first();
+
+
+            if ($settings) {
+
+                $settingsData = [
+
+                    'state_id' =>
+                        $request->state_id,
+
+                    'city_id' =>
+                        $request->city_id,
+
+                    'home_address' =>
+                        $request->home_address,
+
+                    'home_latitude' =>
+                        $request->home_latitude,
+
+                    'home_longitude' =>
+                        $request->home_longitude,
+
+                    'workplace_name' =>
+                        $request->workplace_name,
+
+                    'workplace_address' =>
+                        $request->workplace_address,
+
+                    'workplace_latitude' =>
+                        $request->workplace_latitude,
+
+                    'workplace_longitude' =>
+                        $request->workplace_longitude,
+
+                    'available_seats' =>
+                        $request->available_seats,
+
+                    'commute_date' =>
+                        $request->commute_date,
+
+                    'updated_at' =>
+                        now(),
+                ];
+
+
+                if (
+                    $trip->direction
+                    === 'home_to_work'
+                ) {
+
+                    $settingsData[
+                        'shift_start_time'
+                    ] =
+                        $request->shift_time;
+
+                } else {
+
+                    $settingsData[
+                        'shift_end_time'
+                    ] =
+                        $request->shift_time;
+                }
+
+
+                DB::table(
+                    'driver_commute_settings'
+                )
+
+                ->where(
+                    'id',
+                    $settings->id
+                )
+
+                ->update(
+                    $settingsData
+                );
+            }
+
+
+            DB::commit();
+
+
+            return response()->json([
+
+                'status' =>
+                    true,
+
+                'message' =>
+                    'Driver commute trip updated successfully.',
+
+                'data' => [
+
+                    'trip_id' =>
+                        $trip->id,
+
+                    'direction' =>
+                        $trip->direction,
+
+                    'commute_date' =>
+                        $request->commute_date,
+
+                    'shift_time' =>
+                        $request->shift_time,
+
+                    'available_seats' =>
+                        (int)
+                        $request->available_seats,
+
+                    'distance_miles' =>
+                        $route[
+                            'distance_miles'
+                        ],
+
+                    'duration_minutes' =>
+                        $route[
+                            'duration_minutes'
+                        ],
+                ],
+
+            ], 200);
+
+
+        } catch (
+            ValidationException $e
+        ) {
+
+            if (
+                DB::transactionLevel() > 0
+            ) {
+                DB::rollBack();
+            }
+
+
+            return response()->json([
+                'status' => false,
+                'message' => 'Validation failed.',
+                'errors' => $e->errors(),
+            ], 422);
+
+
+        } catch (Throwable $e) {
+
+            if (
+                DB::transactionLevel() > 0
+            ) {
+                DB::rollBack();
+            }
+
+
+            return response()->json([
+                'status' => false,
+                'message' =>
+                    'Unable to update commute trip.',
+                'error' =>
+                    $e->getMessage(),
+            ], 500);
+        }
+    }
+
+
+    /** Cancel Ride
+     *   scheduled only
+     *   +
+     *   more than 4 hours before departure
+     *   +
+     *   NO allocated rider
+     */
+
+    public function cancelCommuteTrip(
+    Request $request
+    ) {
+        try {
+
+            $user =
+                $request->user();
+
+
+            /*
+            |--------------------------------------------------------------------------
+            | Driver Check
+            |--------------------------------------------------------------------------
+            */
+
+            if (
+                !$user ||
+                $user->role !== 'driver'
+            ) {
+
+                return response()->json([
+                    'status' => false,
+                    'message' => 'Driver access only.',
+                ], 403);
+            }
+
+
+            /*
+            |--------------------------------------------------------------------------
+            | Validation
+            |--------------------------------------------------------------------------
+            */
+
+            $request->validate([
+
+                'trip_id' => [
+                    'required',
+                    'integer',
+                    'exists:trips,id',
+                ],
+            ]);
+
+
+            DB::beginTransaction();
+
+
+            /*
+            |--------------------------------------------------------------------------
+            | Trip
+            |--------------------------------------------------------------------------
+            */
+
+            $trip =
+                DB::table('trips')
+
+                ->where(
+                    'id',
+                    $request->trip_id
+                )
+
+                ->where(
+                    'driver_id',
+                    $user->id
+                )
+
+                ->lockForUpdate()
+
+                ->first();
+
+
+            if (!$trip) {
+
+                DB::rollBack();
+
+                return response()->json([
+                    'status' => false,
+                    'message' => 'Trip not found.',
+                ], 404);
+            }
+
+
+            /*
+            |--------------------------------------------------------------------------
+            | Status Check
+            |--------------------------------------------------------------------------
+            */
+
+            if (
+                $trip->status === 'cancelled'
+            ) {
+
+                DB::rollBack();
+
+                return response()->json([
+                    'status' => false,
+                    'message' =>
+                        'Trip is already cancelled.',
+                ], 422);
+            }
+
+
+            if (
+                $trip->status !== 'scheduled'
+            ) {
+
+                DB::rollBack();
+
+                return response()->json([
+                    'status' => false,
+                    'message' =>
+                        'Only scheduled trips can be cancelled.',
+                ], 422);
+            }
+
+
+            /*
+            |--------------------------------------------------------------------------
+            | 4 Hour Restriction
+            |--------------------------------------------------------------------------
+            */
+
+            $tripDateTime =
+                Carbon::createFromFormat(
+                    'Y-m-d H:i:s',
+                    $trip->trip_date
+                    . ' '
+                    . $trip->departure_time,
+                    config('app.timezone')
+                );
+
+
+            $now =
+                Carbon::now(
+                    config('app.timezone')
+                );
+
+
+            $cancelDeadline =
+                $tripDateTime
+                    ->copy()
+                    ->subHours(4);
+
+
+            if (
+                $now->greaterThanOrEqualTo(
+                    $cancelDeadline
+                )
+            ) {
+
+                DB::rollBack();
+
+                return response()->json([
+
+                    'status' =>
+                        false,
+
+                    'message' =>
+                        'Trip cannot be cancelled within 4 hours of departure.',
+
+                    'data' => [
+
+                        'trip_time' =>
+                            $tripDateTime
+                                ->format(
+                                    'Y-m-d H:i:s'
+                                ),
+
+                        'cancel_deadline' =>
+                            $cancelDeadline
+                                ->format(
+                                    'Y-m-d H:i:s'
+                                ),
+                    ],
+
+                ], 422);
+            }
+
+
+            /*
+            |--------------------------------------------------------------------------
+            | Rider Check
+            |--------------------------------------------------------------------------
+            |
+            | If rider already allocated:
+            | driver cannot cancel trip.
+            |
+            */
+
+            $hasRiders =
+                DB::table(
+                    'trip_riders'
+                )
+
+                ->where(
+                    'trip_id',
+                    $trip->id
+                )
+
+                ->where(
+                    'booking_status',
+                    '!=',
+                    'cancelled'
+                )
+
+                ->exists();
+
+
+            if ($hasRiders) {
+
+                DB::rollBack();
+
+                return response()->json([
+                    'status' => false,
+                    'message' =>
+                        'Trip cannot be cancelled because riders are already allocated.',
+                ], 422);
+            }
+
+
+            /*
+            |--------------------------------------------------------------------------
+            | Cancel Trip
+            |--------------------------------------------------------------------------
+            */
+
+            DB::table('trips')
+
+                ->where(
+                    'id',
+                    $trip->id
+                )
+
+                ->update([
+
+                    'status' =>
+                        'cancelled',
+
+                    'updated_at' =>
+                        now(),
+                ]);
+
+
+            /*
+            |--------------------------------------------------------------------------
+            | Update Commute Settings
+            |--------------------------------------------------------------------------
+            */
+
+            $settings =
+                DB::table(
+                    'driver_commute_settings'
+                )
+
+                ->where(
+                    'user_id',
+                    $user->id
+                )
+
+                ->where(
+                    'commute_date',
+                    $trip->trip_date
+                )
+
+                ->first();
+
+
+            if ($settings) {
+
+                if (
+                    $trip->direction
+                    === 'home_to_work'
+                ) {
+
+                    DB::table(
+                        'driver_commute_settings'
+                    )
+
+                    ->where(
+                        'id',
+                        $settings->id
+                    )
+
+                    ->update([
+                        'shift_start_time' =>
+                            null,
+
+                        'updated_at' =>
+                            now(),
+                    ]);
+
+                } elseif (
+                    $trip->direction
+                    === 'work_to_home'
+                ) {
+
+                    DB::table(
+                        'driver_commute_settings'
+                    )
+
+                    ->where(
+                        'id',
+                        $settings->id
+                    )
+
+                    ->update([
+                        'shift_end_time' =>
+                            null,
+
+                        'updated_at' =>
+                            now(),
+                    ]);
+                }
+
+
+                /*
+                |--------------------------------------------------------------------------
+                | Check Any Scheduled Direction Still Exists
+                |--------------------------------------------------------------------------
+                */
+
+                $remainingTrip =
+                    DB::table('trips')
+
+                    ->where(
+                        'driver_id',
+                        $user->id
+                    )
+
+                    ->where(
+                        'trip_date',
+                        $trip->trip_date
+                    )
+
+                    ->where(
+                        'status',
+                        'scheduled'
+                    )
+
+                    ->exists();
+
+
+                /*
+                * If both directions cancelled,
+                * deactivate commute setting.
+                */
+
+                if (!$remainingTrip) {
+
+                    DB::table(
+                        'driver_commute_settings'
+                    )
+
+                    ->where(
+                        'id',
+                        $settings->id
+                    )
+
+                    ->update([
+
+                        'is_active' =>
+                            false,
+
+                        'updated_at' =>
+                            now(),
+                    ]);
+                }
+            }
+
+
+            DB::commit();
+
+
+            return response()->json([
+
+                'status' =>
+                    true,
+
+                'message' =>
+                    'Driver commute trip cancelled successfully.',
+
+                'data' => [
+
+                    'trip_id' =>
+                        $trip->id,
+
+                    'direction' =>
+                        $trip->direction,
+
+                    'status' =>
+                        'cancelled',
+                ],
+
+            ], 200);
+
+
+        } catch (
+            ValidationException $e
+        ) {
+
+            if (
+                DB::transactionLevel() > 0
+            ) {
+                DB::rollBack();
+            }
+
+
+            return response()->json([
+                'status' => false,
+                'message' => 'Validation failed.',
+                'errors' => $e->errors(),
+            ], 422);
+
+
+        } catch (
+            Throwable $e
+        ) {
+
+            if (
+                DB::transactionLevel() > 0
+            ) {
+                DB::rollBack();
+            }
+
+
+            return response()->json([
+                'status' => false,
+                'message' =>
+                    'Unable to cancel commute trip.',
+                'error' =>
+                    $e->getMessage(),
+            ], 500);
+        }
+    }
+
     public function myTrip(Request $request)
     {
         $user = $request->user();
