@@ -1048,6 +1048,721 @@ class RiderTripController extends Controller
         }
     }
 
+    /*
+    |--------------------------------------------------------------------------
+    | update ride
+    |--------------------------------------------------------------------------
+    */
+
+    public function editRideRequest(Request $request)
+    {
+        try {
+
+            $user = $request->user();
+
+
+            /*
+            |--------------------------------------------------------------------------
+            | Validation
+            |--------------------------------------------------------------------------
+            */
+
+            $request->validate([
+
+                'trip_rider_id' => [
+                    'required',
+                    'integer',
+                    'exists:trip_riders,id',
+                ],
+
+                'trip_date' => [
+                    'required',
+                    'date',
+                    'after_or_equal:today',
+                ],
+
+                'direction' => [
+                    'required',
+                    'in:home_to_work,work_to_home',
+                ],
+
+                'state_id' => [
+                    'required',
+                    'integer',
+                    'exists:states,id',
+                ],
+
+                'city_id' => [
+                    'required',
+                    'integer',
+                    'exists:cities,id',
+                ],
+
+                'shift_start_time' => [
+                    'nullable',
+                    'required_if:direction,home_to_work',
+                    'date_format:H:i',
+                ],
+
+                'shift_end_time' => [
+                    'nullable',
+                    'required_if:direction,work_to_home',
+                    'date_format:H:i',
+                ],
+
+                'pickup_address' => [
+                    'required',
+                    'string',
+                    'max:255',
+                ],
+
+                'pickup_latitude' => [
+                    'required',
+                    'numeric',
+                    'between:-90,90',
+                ],
+
+                'pickup_longitude' => [
+                    'required',
+                    'numeric',
+                    'between:-180,180',
+                ],
+
+                'dropoff_address' => [
+                    'required',
+                    'string',
+                    'max:255',
+                ],
+
+                'dropoff_latitude' => [
+                    'required',
+                    'numeric',
+                    'between:-90,90',
+                ],
+
+                'dropoff_longitude' => [
+                    'required',
+                    'numeric',
+                    'between:-180,180',
+                ],
+            ]);
+
+
+            /*
+            |--------------------------------------------------------------------------
+            | Rider Request
+            |--------------------------------------------------------------------------
+            */
+
+            $tripRider =
+                DB::table('trip_riders')
+
+                ->where(
+                    'id',
+                    $request->trip_rider_id
+                )
+
+                ->where(
+                    'rider_id',
+                    $user->id
+                )
+
+                ->first();
+
+
+            if (!$tripRider) {
+
+                return response()->json([
+                    'status' => false,
+                    'message' => 'Ride request not found.',
+                ], 404);
+            }
+
+
+            /*
+            |--------------------------------------------------------------------------
+            | Cancelled / Completed Cannot Be Edited
+            |--------------------------------------------------------------------------
+            */
+
+            if (
+                in_array(
+                    $tripRider->booking_status,
+                    [
+                        'cancelled',
+                        'completed',
+                    ]
+                )
+            ) {
+
+                return response()->json([
+                    'status' => false,
+                    'message' =>
+                        'Cancelled or completed ride cannot be edited.',
+                ], 422);
+            }
+
+
+            /*
+            |--------------------------------------------------------------------------
+            | Already Allocated
+            |--------------------------------------------------------------------------
+            |
+            | Once driver is allocated we do not allow editing because changing
+            | pickup/dropoff/time may invalidate the current allocation.
+            |
+            */
+
+            if (
+                $tripRider->allocation_status !== 'pending'
+                ||
+                $tripRider->trip_id !== null
+            ) {
+
+                return response()->json([
+                    'status' => false,
+                    'message' =>
+                        'Ride request cannot be edited after driver allocation.',
+                ], 422);
+            }
+
+
+            /*
+            |--------------------------------------------------------------------------
+            | City Must Belong To State
+            |--------------------------------------------------------------------------
+            */
+
+            $cityExists =
+                DB::table('cities')
+
+                ->where(
+                    'id',
+                    $request->city_id
+                )
+
+                ->where(
+                    'state_id',
+                    $request->state_id
+                )
+
+                ->exists();
+
+
+            if (!$cityExists) {
+
+                return response()->json([
+                    'status' => false,
+                    'message' =>
+                        'Selected city does not belong to selected state.',
+                ], 422);
+            }
+
+
+            /*
+            |--------------------------------------------------------------------------
+            | Relevant Shift Time
+            |--------------------------------------------------------------------------
+            */
+
+            if (
+                $request->direction === 'home_to_work'
+            ) {
+
+                $shiftStartTime =
+                    $request->shift_start_time;
+
+                $shiftEndTime =
+                    null;
+
+                $requestedTime =
+                    $request->shift_start_time;
+
+                $timeColumn =
+                    'shift_start_time';
+
+            } else {
+
+                $shiftStartTime =
+                    null;
+
+                $shiftEndTime =
+                    $request->shift_end_time;
+
+                $requestedTime =
+                    $request->shift_end_time;
+
+                $timeColumn =
+                    'shift_end_time';
+            }
+
+
+            /*
+            |--------------------------------------------------------------------------
+            | Check Duplicate
+            |--------------------------------------------------------------------------
+            |
+            | Same rider + same date + same direction + same time.
+            |
+            | Exclude current trip_rider_id.
+            |
+            */
+
+            $duplicate =
+                DB::table('trip_riders')
+
+                ->where(
+                    'rider_id',
+                    $user->id
+                )
+
+                ->where(
+                    'id',
+                    '!=',
+                    $tripRider->id
+                )
+
+                ->where(
+                    'requested_trip_date',
+                    $request->trip_date
+                )
+
+                ->where(
+                    'requested_direction',
+                    $request->direction
+                )
+
+                ->whereTime(
+                    $timeColumn,
+                    '=',
+                    $requestedTime
+                )
+
+                ->whereIn(
+                    'allocation_status',
+                    [
+                        'pending',
+                        'allocated',
+                        'finalized',
+                    ]
+                )
+
+                ->where(
+                    'booking_status',
+                    '!=',
+                    'cancelled'
+                )
+
+                ->exists();
+
+
+            if ($duplicate) {
+
+                $directionName =
+                    $request->direction === 'home_to_work'
+                        ? 'Home to Work'
+                        : 'Work to Home';
+
+
+                $formattedTime =
+                    Carbon::createFromFormat(
+                        'H:i',
+                        $requestedTime
+                    )
+                    ->format('h:i A');
+
+
+                return response()->json([
+                    'status' => false,
+
+                    'message' =>
+                        'You already have a '
+                        . $directionName
+                        . ' ride request for this date at '
+                        . $formattedTime
+                        . '.',
+
+                ], 422);
+            }
+
+
+            /*
+            |--------------------------------------------------------------------------
+            | Update
+            |--------------------------------------------------------------------------
+            */
+
+            DB::table('trip_riders')
+
+                ->where(
+                    'id',
+                    $tripRider->id
+                )
+
+                ->update([
+
+                    'state_id' =>
+                        $request->state_id,
+
+                    'city_id' =>
+                        $request->city_id,
+
+                    'requested_trip_date' =>
+                        $request->trip_date,
+
+                    'requested_direction' =>
+                        $request->direction,
+
+                    'shift_start_time' =>
+                        $shiftStartTime,
+
+                    'shift_end_time' =>
+                        $shiftEndTime,
+
+                    'pickup_address' =>
+                        $request->pickup_address,
+
+                    'pickup_latitude' =>
+                        $request->pickup_latitude,
+
+                    'pickup_longitude' =>
+                        $request->pickup_longitude,
+
+                    'dropoff_address' =>
+                        $request->dropoff_address,
+
+                    'dropoff_latitude' =>
+                        $request->dropoff_latitude,
+
+                    'dropoff_longitude' =>
+                        $request->dropoff_longitude,
+
+                    /*
+                    * Reset calculated values because
+                    * pickup/dropoff may have changed.
+                    */
+
+                    'distance_miles' =>
+                        null,
+
+                    'pickup_distance_from_route' =>
+                        null,
+
+                    'fare_amount' =>
+                        0,
+
+                    'allocation_status' =>
+                        'pending',
+
+                    'allocated_at' =>
+                        null,
+
+                    'updated_at' =>
+                        now(),
+                ]);
+
+
+            return response()->json([
+                'status' => true,
+
+                'message' =>
+                    'Ride request updated successfully.',
+
+                'data' => [
+                    'trip_rider_id' =>
+                        $tripRider->id,
+
+                    'trip_date' =>
+                        $request->trip_date,
+
+                    'direction' =>
+                        $request->direction,
+
+                    'shift_start_time' =>
+                        $shiftStartTime,
+
+                    'shift_end_time' =>
+                        $shiftEndTime,
+
+                    'allocation_status' =>
+                        'pending',
+
+                    'booking_status' =>
+                        'confirmed',
+                ],
+
+            ], 200);
+
+
+        } catch (
+            \Illuminate\Validation\ValidationException $e
+        ) {
+
+            return response()->json([
+                'status' => false,
+                'message' => 'Validation failed.',
+                'errors' => $e->errors(),
+            ], 422);
+
+
+        } catch (Throwable $e) {
+
+            return response()->json([
+                'status' => false,
+                'message' => 'Unable to update ride request.',
+                'error' => $e->getMessage(),
+            ], 500);
+        }
+    }
+    
+    /*
+        |--------------------------------------------------------------------------
+        | Only Pending Request Can Be Cancelled
+        |--------------------------------------------------------------------------
+        |
+        | Allowed:
+        |
+        | booking_status    = confirmed
+        | allocation_status = pending
+        | trip_id           = NULL
+        |
+        | Not Allowed:
+        |
+        | allocated
+        | finalized
+        | completed
+        |
+    */
+    
+    public function cancelRideRequest(Request $request)
+    {
+        try {
+
+            $user =
+                $request->user();
+
+
+            /*
+            |--------------------------------------------------------------------------
+            | Validation
+            |--------------------------------------------------------------------------
+            */
+
+            $request->validate([
+
+                'trip_rider_id' => [
+                    'required',
+                    'integer',
+                    'exists:trip_riders,id',
+                ],
+            ]);
+
+
+            DB::beginTransaction();
+
+
+            /*
+            |--------------------------------------------------------------------------
+            | Lock Rider Request
+            |--------------------------------------------------------------------------
+            */
+
+            $tripRider =
+                DB::table('trip_riders')
+
+                ->where(
+                    'id',
+                    $request->trip_rider_id
+                )
+
+                ->where(
+                    'rider_id',
+                    $user->id
+                )
+
+                ->lockForUpdate()
+
+                ->first();
+
+
+            if (!$tripRider) {
+
+                DB::rollBack();
+
+                return response()->json([
+                    'status' => false,
+                    'message' => 'Ride request not found.',
+                ], 404);
+            }
+
+
+            /*
+            |--------------------------------------------------------------------------
+            | Already Cancelled
+            |--------------------------------------------------------------------------
+            */
+
+            if (
+                $tripRider->booking_status
+                === 'cancelled'
+            ) {
+
+                DB::rollBack();
+
+                return response()->json([
+                    'status' => false,
+                    'message' =>
+                        'Ride request is already cancelled.',
+                ], 422);
+            }
+
+
+            /*
+            |--------------------------------------------------------------------------
+            | Completed Ride
+            |--------------------------------------------------------------------------
+            */
+
+            if (
+                $tripRider->booking_status
+                === 'completed'
+            ) {
+
+                DB::rollBack();
+
+                return response()->json([
+                    'status' => false,
+                    'message' =>
+                        'Completed ride cannot be cancelled.',
+                ], 422);
+            }
+
+
+            /*
+            |--------------------------------------------------------------------------
+            | Only Pending Request Can Be Cancelled
+            |--------------------------------------------------------------------------
+            |
+            | Allowed:
+            |
+            | booking_status    = confirmed
+            | allocation_status = pending
+            | trip_id           = NULL
+            |
+            | Not Allowed:
+            |
+            | allocated
+            | finalized
+            | completed
+            |
+            */
+
+            if (
+                $tripRider->booking_status
+                !== 'confirmed'
+                ||
+                $tripRider->allocation_status
+                !== 'pending'
+                ||
+                $tripRider->trip_id !== null
+            ) {
+
+                DB::rollBack();
+
+                return response()->json([
+                    'status' => false,
+                    'message' =>
+                        'Ride request cannot be cancelled after driver allocation.',
+                ], 422);
+            }
+
+
+            /*
+            |--------------------------------------------------------------------------
+            | Cancel Pending Request
+            |--------------------------------------------------------------------------
+            */
+
+            DB::table('trip_riders')
+
+                ->where(
+                    'id',
+                    $tripRider->id
+                )
+
+                ->update([
+
+                    'booking_status' =>
+                        'cancelled',
+
+                    'allocation_status' =>
+                        'cancelled',
+
+                    'updated_at' =>
+                        now(),
+                ]);
+
+
+            DB::commit();
+
+
+            return response()->json([
+
+                'status' =>
+                    true,
+
+                'message' =>
+                    'Ride request cancelled successfully.',
+
+                'data' => [
+
+                    'trip_rider_id' =>
+                        $tripRider->id,
+
+                    'booking_status' =>
+                        'cancelled',
+
+                    'allocation_status' =>
+                        'cancelled',
+                ],
+
+            ], 200);
+
+
+        } catch (
+            \Illuminate\Validation\ValidationException $e
+        ) {
+
+            if (
+                DB::transactionLevel() > 0
+            ) {
+                DB::rollBack();
+            }
+
+
+            return response()->json([
+                'status' => false,
+                'message' => 'Validation failed.',
+                'errors' => $e->errors(),
+            ], 422);
+
+
+        } catch (Throwable $e) {
+
+            if (
+                DB::transactionLevel() > 0
+            ) {
+                DB::rollBack();
+            }
+
+
+            return response()->json([
+                'status' => false,
+                'message' => 'Unable to cancel ride request.',
+                'error' => $e->getMessage(),
+            ], 500);
+        }
+    }
 
     /*
     |--------------------------------------------------------------------------

@@ -143,16 +143,21 @@ Route::middleware('auth:sanctum')
         );
 
         Route::post(
-            '/trips/{tripId}/cancel',
-            [RiderTripController::class, 'cancel']
-        );
-
-        Route::post(
             '/ride-request',
             [
                 RiderTripController::class,
                 'requestRide'
             ]
+        );
+
+        Route::post(
+            '/ride-request/edit',
+            [RiderTripController::class, 'editRideRequest']
+        );
+
+        Route::post(
+            '/ride-request/cancel',
+            [RiderTripController::class, 'cancelRideRequest']
         );
 
         Route::get(
