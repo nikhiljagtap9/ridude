@@ -222,6 +222,63 @@ class DriverTripController extends Controller
 
             /*
             |--------------------------------------------------------------------------
+            | Duplicate Active Trip Check
+            |--------------------------------------------------------------------------
+            |
+            | Cancelled / completed trips are ignored.
+            |
+            | Same driver cannot have another scheduled/active trip
+            | for the same date and direction.
+            |
+            */
+
+            $duplicateTrip =
+                DB::table('trips')
+
+                ->where(
+                    'driver_id',
+                    $user->id
+                )
+
+                ->where(
+                    'trip_date',
+                    $request->commute_date
+                )
+
+                ->where(
+                    'direction',
+                    $trip->direction
+                )
+
+                ->where(
+                    'id',
+                    '!=',
+                    $trip->id
+                )
+
+                ->whereIn(
+                    'status',
+                    [
+                        'scheduled',
+                        'active',
+                    ]
+                )
+
+                ->exists();
+
+
+            if ($duplicateTrip) {
+
+                return response()->json([
+                    'status' => false,
+                    'message' =>
+                        'You already have a trip for this date and direction.',
+                ], 422);
+            }
+
+
+            /*
+            |--------------------------------------------------------------------------
             | Additional Both Direction Time Validation
             |--------------------------------------------------------------------------
             */
