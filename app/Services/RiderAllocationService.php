@@ -766,6 +766,338 @@ class RiderAllocationService
     // }
 
 
+    /*
+|--------------------------------------------------------------------------
+| Rider Auto Allocation Logic
+|--------------------------------------------------------------------------
+|
+| This service automatically assigns a pending rider request
+| to the most suitable scheduled driver trip.
+|
+| Allocation Flow:
+|
+| 1. Pending Rider Request
+|    ---------------------------------------------------------------
+|    Only rider requests with:
+|
+|    allocation_status = pending
+|    trip_id = NULL
+|
+|    are considered for allocation.
+|
+|
+| 2. Match Trip Date
+|    ---------------------------------------------------------------
+|    Driver trip date must be the same as the rider requested date.
+|
+|    Example:
+|
+|    Rider Date  : 2026-12-05
+|    Driver Date : 2026-12-05
+|
+|    -> Match
+|
+|
+| 3. Match Direction
+|    ---------------------------------------------------------------
+|    Rider and driver must be travelling in the same direction.
+|
+|    Supported directions:
+|
+|    home_to_work
+|    work_to_home
+|
+|    Example:
+|
+|    Rider  : home_to_work
+|    Driver : home_to_work
+|
+|    -> Match
+|
+|
+| 4. Match Shift / Departure Time
+|    ---------------------------------------------------------------
+|
+|    HOME -> WORK
+|    Rider shift_start_time must match driver departure_time.
+|
+|    WORK -> HOME
+|    Rider shift_end_time must match driver departure_time.
+|
+|    Example:
+|
+|    Rider requested time : 08:00
+|    Driver departure      : 08:00
+|
+|    -> Match
+|
+|
+| 5. Match Workplace
+|    ---------------------------------------------------------------
+|
+|    HOME -> WORK:
+|
+|    Driver destination_address must match
+|    rider dropoff_address.
+|
+|    WORK -> HOME:
+|
+|    Driver start_address must match
+|    rider pickup_address.
+|
+|
+| 6. Driver Trip Must Be Scheduled
+|    ---------------------------------------------------------------
+|
+|    Only trips with:
+|
+|    status = scheduled
+|
+|    are considered.
+|
+|
+| 7. Driver Route Polyline Must Exist
+|    ---------------------------------------------------------------
+|
+|    Each driver trip contains a Google encoded route polyline.
+|
+|    The polyline represents the full road path followed by
+|    the driver from start location to destination.
+|
+|    Example:
+|
+|    Driver Home
+|        |
+|        |
+|    Main Road
+|        |
+|        |
+|    Highway
+|        |
+|        |
+|    Workplace
+|
+|    Google converts this route into an encoded polyline string.
+|
+|
+| 8. Allocation Window
+|    ---------------------------------------------------------------
+|
+|    Rider allocation starts only within 4 hours before
+|    the driver's departure time.
+|
+|    Example:
+|
+|    Driver departure = 18:00
+|
+|    13:50 -> Not eligible yet
+|    14:00 -> Allocation can start
+|    15:00 -> Eligible
+|    17:50 -> Eligible
+|    18:00 -> No longer eligible
+|
+|    Condition:
+|
+|    current_time >= departure_time - 4 hours
+|    AND
+|    current_time < departure_time
+|
+|
+| 9. Check Available Seats
+|    ---------------------------------------------------------------
+|
+|    The system counts all active rider allocations for the trip.
+|
+|    Active allocations include:
+|
+|    pending
+|    allocated
+|    finalized
+|
+|    Cancelled bookings are ignored.
+|
+|    If filled seats >= available seats,
+|    that driver trip is skipped.
+|
+|
+| 10. Calculate Rider Pickup Distance From Driver Route
+|     --------------------------------------------------------------
+|
+|     The rider pickup latitude / longitude is compared against
+|     the driver's route polyline.
+|
+|     RouteDistanceService calculates the minimum distance
+|     between the rider pickup point and any point on the
+|     driver's route.
+|
+|     Example:
+|
+|     Driver A route distance from rider pickup = 0.40 miles
+|     Driver B route distance from rider pickup = 0.15 miles
+|     Driver C route distance from rider pickup = 1.20 miles
+|
+|
+| 11. Maximum Allowed Pickup Distance
+|     --------------------------------------------------------------
+|
+|     A rider should only be allocated if the pickup point is
+|     reasonably close to the driver's existing route.
+|
+|     Example maximum distance:
+|
+|     MAX_PICKUP_DISTANCE_MILES = 1.00
+|
+|     Driver A = 0.40 miles -> Eligible
+|     Driver B = 0.90 miles -> Eligible
+|     Driver C = 1.20 miles -> Rejected
+|     Driver D = 3.00 miles -> Rejected
+|
+|     This prevents the system from assigning a driver who would
+|     need to travel too far away from the original route.
+|
+|
+| 12. Select Closest Driver Route
+|     --------------------------------------------------------------
+|
+|     All valid driver candidates are sorted by:
+|
+|     pickup_distance_from_route ASC
+|
+|     The driver whose route is closest to the rider pickup
+|     location is selected first.
+|
+|     Example:
+|
+|     Driver A = 0.40 miles
+|     Driver B = 0.15 miles
+|
+|     Selected Driver = Driver B
+|
+|
+| 13. Recheck Inside Database Transaction
+|     --------------------------------------------------------------
+|
+|     Before final assignment the system locks the driver trip
+|     and rider request using lockForUpdate().
+|
+|     It rechecks:
+|
+|     - Trip is still scheduled
+|     - Departure time still matches
+|     - Seat is still available
+|     - Rider is still pending
+|     - Rider is still not assigned to another trip
+|
+|     This prevents duplicate allocation and seat race conditions.
+|
+|
+| 14. Assign Driver Trip To Rider
+|     --------------------------------------------------------------
+|
+|     After successful validation:
+|
+|     trip_riders.trip_id = selected driver trip id
+|
+|     The system also calculates stop_order for the rider.
+|
+|
+| 15. Calculate Actual Rider Travel Distance
+|     --------------------------------------------------------------
+|
+|     Pickup distance from driver route is NOT used for fare.
+|
+|     Fare distance is calculated separately using:
+|
+|     Rider Pickup -> Rider Dropoff
+|
+|     DriverRouteService calls Google Routes API using:
+|
+|     pickup_latitude
+|     pickup_longitude
+|     dropoff_latitude
+|     dropoff_longitude
+|
+|     It returns:
+|
+|     distance_miles
+|     duration_minutes
+|
+|
+| 16. Calculate Rider Fare
+|     --------------------------------------------------------------
+|
+|     The actual rider route distance is passed to:
+|
+|     FareCalculationService::calculate()
+|
+|     Fare formula:
+|
+|     Fare =
+|     Base Price +
+|     (Rider Distance × Price Per Mile)
+|
+|     The fare level is selected based on rider distance.
+|
+|
+| 17. Complete Allocation
+|     --------------------------------------------------------------
+|
+|     After successful route and fare calculation:
+|
+|     allocation_status = allocated
+|     allocation_type   = auto
+|     allocated_at      = current timestamp
+|
+|     The following values are also stored:
+|
+|     distance_miles
+|     pickup_distance_from_route
+|     fare_amount
+|     fare_level_no
+|     fare_base_price
+|     fare_price_per_mile
+|
+|
+| Final Allocation Flow
+| ------------------------------------------------------------------
+|
+| Pending Rider
+|      ↓
+| Same Date
+|      ↓
+| Same Direction
+|      ↓
+| Same Shift / Departure Time
+|      ↓
+| Same Workplace
+|      ↓
+| Scheduled Driver Trip
+|      ↓
+| Inside 4-Hour Allocation Window
+|      ↓
+| Seat Available
+|      ↓
+| Calculate Pickup Distance From Driver Polyline
+|      ↓
+| Pickup Distance <= Maximum Allowed Distance
+|      ↓
+| Sort By Closest Driver Route
+|      ↓
+| Lock Trip + Recheck Availability
+|      ↓
+| Assign trip_id
+|      ↓
+| Calculate Rider Pickup -> Dropoff Distance
+|      ↓
+| Calculate Fare
+|      ↓
+| allocation_status = allocated
+|
+*/
+
+
+
+
     public function allocateBestTrip(
     int $tripRiderId
     ): array {
@@ -1231,6 +1563,47 @@ class RiderAllocationService
                     !$pickupDistance[
                         'status'
                     ]
+                ) {
+
+                    continue;
+                }
+
+                /*
+                |--------------------------------------------------------------------------
+                | Maximum Allowed Pickup Distance From Driver Route
+                |--------------------------------------------------------------------------
+                |
+                | Rider pickup location must be within the configured maximum
+                | distance from the driver's existing route.
+                |
+                | Example:
+                |
+                | Maximum Allowed Distance = 1.00 mile
+                |
+                | 0.30 miles -> Eligible
+                | 0.85 miles -> Eligible
+                | 1.00 mile  -> Eligible
+                | 1.20 miles -> Rejected
+                |
+                | This prevents unnecessary driver detours.
+                |
+                */
+
+                $maxPickupDistance =
+                    (float)
+                    config(
+                        'ridude.max_pickup_distance_miles',
+                        1
+                    );
+
+
+                if (
+                    (float)
+                    $pickupDistance[
+                        'distance_miles'
+                    ]
+                    >
+                    $maxPickupDistance
                 ) {
 
                     continue;

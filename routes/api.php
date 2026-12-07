@@ -9,6 +9,7 @@ use App\Http\Controllers\Api\RiderTripController;
 use App\Http\Controllers\Api\WorkplaceController;
 use App\Http\Controllers\Api\CommonController;
 use App\Http\Controllers\Api\FareController;
+use App\Http\Controllers\Api\DriverSubscriptionController;
 
 /*
 |--------------------------------------------------------------------------
@@ -128,6 +129,11 @@ Route::middleware('auth:sanctum')
         Route::post(
             '/profile',
             [DriverTripController::class, 'updateProfile']
+        );
+
+        Route::post(
+            '/subscription/subscribe',
+            [DriverSubscriptionController::class, 'subscribe']
         );
 });
 

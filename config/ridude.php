@@ -39,4 +39,10 @@ return [
             )
         ),
 
+    'max_pickup_distance_miles' =>
+    (float) env(
+        'MAX_PICKUP_DISTANCE_MILES',
+        1
+    ),    
+
 ];

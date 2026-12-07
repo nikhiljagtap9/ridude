@@ -424,17 +424,17 @@ class AuthController extends Controller
                 /*
                 * Driver Subscription
                 */
-                'subscription_plan_id' => [
-                    'required_if:role,driver',
-                    'nullable',
-                    'integer',
-                    Rule::exists(
-                        'subscription_plans',
-                        'id'
-                    )->where(function ($query) {
-                        $query->where('is_active', 1);
-                    })
-                ],
+                // 'subscription_plan_id' => [
+                //     'required_if:role,driver',
+                //     'nullable',
+                //     'integer',
+                //     Rule::exists(
+                //         'subscription_plans',
+                //         'id'
+                //     )->where(function ($query) {
+                //         $query->where('is_active', 1);
+                //     })
+                // ],
 
                 'full_name' => [
                     'required',
@@ -808,95 +808,95 @@ class AuthController extends Controller
                 * SUBSCRIPTION PLAN
                 * --------------------------------------------------
                 */
-                $plan = DB::table('subscription_plans')
-                    ->where(
-                        'id',
-                        $request->subscription_plan_id
-                    )
-                    ->where(
-                        'is_active',
-                        1
-                    )
-                    ->first();
+                // $plan = DB::table('subscription_plans')
+                //     ->where(
+                //         'id',
+                //         $request->subscription_plan_id
+                //     )
+                //     ->where(
+                //         'is_active',
+                //         1
+                //     )
+                //     ->first();
 
-                if (!$plan) {
-                    throw new \Exception(
-                        'Selected subscription plan is invalid or inactive.'
-                    );
-                }
-
-
-                /*
-                * Trial dates
-                */
-                $trialStart = now();
-
-                $trialEnd = now()
-                    ->copy()
-                    ->addDays(
-                        (int) $plan->trial_days
-                    );
+                // if (!$plan) {
+                //     throw new \Exception(
+                //         'Selected subscription plan is invalid or inactive.'
+                //     );
+                // }
 
 
-                /*
-                * Save subscription
-                */
-                DB::table('user_subscriptions')->insert([
+                // /*
+                // * Trial dates
+                // */
+                // $trialStart = now();
 
-                    'user_id' =>
-                        $user->id,
+                // $trialEnd = now()
+                //     ->copy()
+                //     ->addDays(
+                //         (int) $plan->trial_days
+                //     );
 
-                    'subscription_plan_id' =>
-                        $plan->id,
 
-                    /*
-                    * IMPORTANT:
-                    * Take price from DB,
-                    * not mobile app request.
-                    */
-                    'price' =>
-                        $plan->price,
+                // /*
+                // * Save subscription
+                // */
+                // DB::table('user_subscriptions')->insert([
 
-                    'currency' =>
-                        $plan->currency,
+                //     'user_id' =>
+                //         $user->id,
 
-                    'billing_cycle' =>
-                        $plan->billing_cycle,
+                //     'subscription_plan_id' =>
+                //         $plan->id,
 
-                    'trial_start_at' =>
-                        $trialStart,
+                //     /*
+                //     * IMPORTANT:
+                //     * Take price from DB,
+                //     * not mobile app request.
+                //     */
+                //     'price' =>
+                //         $plan->price,
 
-                    'trial_end_at' =>
-                        $trialEnd,
+                //     'currency' =>
+                //         $plan->currency,
 
-                    /*
-                    * Paid subscription starts
-                    * after trial / store confirmation.
-                    */
-                    'subscription_start_at' =>
-                        null,
+                //     'billing_cycle' =>
+                //         $plan->billing_cycle,
 
-                    'subscription_end_at' =>
-                        null,
+                //     'trial_start_at' =>
+                //         $trialStart,
 
-                    'status' =>
-                        'trial',
+                //     'trial_end_at' =>
+                //         $trialEnd,
 
-                    'auto_renew' =>
-                        true,
+                //     /*
+                //     * Paid subscription starts
+                //     * after trial / store confirmation.
+                //     */
+                //     'subscription_start_at' =>
+                //         null,
 
-                    'store' =>
-                        null,
+                //     'subscription_end_at' =>
+                //         null,
 
-                    'transaction_id' =>
-                        null,
+                //     'status' =>
+                //         'trial',
 
-                    'created_at' =>
-                        now(),
+                //     'auto_renew' =>
+                //         true,
 
-                    'updated_at' =>
-                        now(),
-                ]);
+                //     'store' =>
+                //         null,
+
+                //     'transaction_id' =>
+                //         null,
+
+                //     'created_at' =>
+                //         now(),
+
+                //     'updated_at' =>
+                //         now(),
+                // ]);
 
 
                 /*

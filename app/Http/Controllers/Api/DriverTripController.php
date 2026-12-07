@@ -2568,131 +2568,260 @@ class DriverTripController extends Controller
     }
 
     public function myTrip(Request $request)
-    {
-        $user = $request->user();
+{
+    $user = $request->user();
 
 
-        if ($user->role !== 'driver') {
+    if ($user->role !== 'driver') {
 
-            return response()->json([
-                'status' => false,
-                'message' => 'Driver access only.'
-            ], 403);
-        }
-
-
-        $date = $request->date
-            ?? now()->toDateString();
+        return response()->json([
+            'status' => false,
+            'message' => 'Driver access only.'
+        ], 403);
+    }
 
 
-        $trip = DB::table('trips')
-
-            ->where(
-                'driver_id',
-                $user->id
-            )
-
-            ->where(
-                'trip_date',
-                $date
-            )
-
-            ->whereIn(
-                'status',
-                [
-                    'scheduled',
-                    'active'
-                ]
-            )
-
-            ->orderBy(
-                'departure_time'
-            )
-
-            ->first();
+    $date = $request->date
+        ?? now()->toDateString();
 
 
-        if (!$trip) {
+    $trip = DB::table('trips')
 
-            return response()->json([
-                'status' => true,
-                'message' =>
-                    'No trip found.',
-                'data' => null
-            ]);
-        }
-
-
-        $riders = DB::table(
-            'trip_riders as tr'
+        ->where(
+            'driver_id',
+            $user->id
         )
 
-            ->join(
-                'users as rider',
-                'rider.id',
-                '=',
-                'tr.rider_id'
-            )
+        ->where(
+            'trip_date',
+            $date
+        )
 
-            ->leftJoin(
-                'rider_profiles as rp',
-                'rp.user_id',
-                '=',
-                'rider.id'
-            )
+        ->whereIn(
+            'status',
+            [
+                'scheduled',
+                'active'
+            ]
+        )
+
+        ->orderBy(
+            'departure_time'
+        )
+
+        ->first();
+
+
+    if (!$trip) {
+
+        return response()->json([
+            'status' => true,
+            'message' => 'No trip found.',
+            'data' => null
+        ]);
+    }
+
+
+    $riders = DB::table(
+        'trip_riders as tr'
+    )
+
+        ->join(
+            'users as rider',
+            'rider.id',
+            '=',
+            'tr.rider_id'
+        )
+
+        ->leftJoin(
+            'rider_profiles as rp',
+            'rp.user_id',
+            '=',
+            'rider.id'
+        )
+
+        ->where(
+            'tr.trip_id',
+            $trip->id
+        )
+
+        ->where(
+            'tr.booking_status',
+            'confirmed'
+        )
+
+        ->orderBy(
+            'tr.stop_order'
+        )
+
+        ->select(
+            'tr.id as trip_rider_id',
+            'rider.id as rider_id',
+            'rider.full_name',
+            'rp.profile_photo',
+            'tr.pickup_address',
+            'tr.pickup_latitude',
+            'tr.pickup_longitude',
+            'tr.estimated_pickup_time',
+            'tr.stop_order',
+            'tr.ride_status'
+        )
+
+        ->get();
+
+
+    /*
+    |--------------------------------------------------------------------------
+    | Edit / Cancel Permission
+    |--------------------------------------------------------------------------
+    |
+    | Driver can edit or cancel only when:
+    |
+    | 1. Trip status = scheduled
+    | 2. Trip departure is more than 4 hours away
+    | 3. No active rider is allocated
+    |
+    */
+
+    $canEdit = false;
+    $canCancel = false;
+
+    $editReason = null;
+    $cancelReason = null;
+
+
+    if ($trip->status !== 'scheduled') {
+
+        $editReason =
+            'Only scheduled trips can be edited.';
+
+        $cancelReason =
+            'Only scheduled trips can be cancelled.';
+
+    } else {
+
+        $tripDateTime =
+            Carbon::createFromFormat(
+                'Y-m-d H:i:s',
+                $trip->trip_date
+                . ' '
+                . $trip->departure_time,
+                config('app.timezone')
+            );
+
+
+        $now =
+            Carbon::now(
+                config('app.timezone')
+            );
+
+
+        $lockTime =
+            $tripDateTime
+                ->copy()
+                ->subHours(4);
+
+
+        /*
+         * Check allocated riders.
+         */
+
+        $hasAllocatedRiders =
+            DB::table('trip_riders')
 
             ->where(
-                'tr.trip_id',
+                'trip_id',
                 $trip->id
             )
 
             ->where(
-                'tr.booking_status',
-                'confirmed'
+                'booking_status',
+                '!=',
+                'cancelled'
             )
 
-            ->orderBy(
-                'tr.stop_order'
+            ->whereIn(
+                'allocation_status',
+                [
+                    'allocated',
+                    'finalized',
+                ]
             )
 
-            ->select(
-                'tr.id as trip_rider_id',
-                'rider.id as rider_id',
-                'rider.full_name',
-                'rp.profile_photo',
-                'tr.pickup_address',
-                'tr.pickup_latitude',
-                'tr.pickup_longitude',
-                'tr.estimated_pickup_time',
-                'tr.stop_order',
-                'tr.ride_status'
+            ->exists();
+
+
+        if ($hasAllocatedRiders) {
+
+            $editReason =
+                'Trip cannot be edited because riders are already allocated.';
+
+            $cancelReason =
+                'Trip cannot be cancelled because riders are already allocated.';
+
+        } elseif (
+            $now->greaterThanOrEqualTo(
+                $lockTime
             )
+        ) {
 
-            ->get();
+            $editReason =
+                'Trip cannot be edited within 4 hours of departure.';
 
+            $cancelReason =
+                'Trip cannot be cancelled within 4 hours of departure.';
 
-        return response()->json([
-            'status' => true,
+        } else {
 
-            'data' => [
-                'trip' =>
-                    $trip,
-
-                'riders' =>
-                    $riders,
-
-                'seats_filled' =>
-                    $riders->count(),
-
-                'seats_available' =>
-                    max(
-                        0,
-                        $trip->available_seats
-                        - $riders->count()
-                    )
-            ]
-        ]);
+            $canEdit = true;
+            $canCancel = true;
+        }
     }
+
+
+    return response()->json([
+        'status' => true,
+
+        'data' => [
+
+            'trip' => $trip,
+
+            /*
+            |--------------------------------------------------------------------------
+            | Mobile Permissions
+            |--------------------------------------------------------------------------
+            */
+
+            'permissions' => [
+
+                'can_edit' =>
+                    $canEdit,
+
+                'can_cancel' =>
+                    $canCancel,
+
+                'edit_reason' =>
+                    $editReason,
+
+                'cancel_reason' =>
+                    $cancelReason,
+            ],
+
+            'riders' =>
+                $riders,
+
+            'seats_filled' =>
+                $riders->count(),
+
+            'seats_available' =>
+                max(
+                    0,
+                    $trip->available_seats
+                    - $riders->count()
+                )
+        ]
+    ]);
+}
 
     public function startTrip(Request $request)
     {
