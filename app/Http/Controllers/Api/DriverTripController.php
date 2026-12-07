@@ -2007,7 +2007,38 @@ class DriverTripController extends Controller
             |--------------------------------------------------------------------------
             */
 
-            $settings =
+            /*
+            |--------------------------------------------------------------------------
+            | Update Driver Commute Settings
+            |--------------------------------------------------------------------------
+            |
+            | There must be only one commute setting per:
+            |
+            | user_id + commute_date
+            |
+            | Therefore, when the trip date changes, we must NOT simply change
+            | the old settings row's commute_date because the target date may
+            | already have its own settings row.
+            |
+            | Instead:
+            |
+            | 1. Create/update settings for the NEW commute date.
+            | 2. Update only the relevant direction time.
+            | 3. Clean the OLD date settings if required.
+            |
+            */
+
+            $oldCommuteDate =
+                $trip->trip_date;
+
+
+            /*
+            |--------------------------------------------------------------------------
+            | Find Settings For New Date
+            |--------------------------------------------------------------------------
+            */
+
+            $newSettings =
                 DB::table(
                     'driver_commute_settings'
                 )
@@ -2019,72 +2050,91 @@ class DriverTripController extends Controller
 
                 ->where(
                     'commute_date',
-                    $trip->trip_date
+                    $request->commute_date
                 )
 
                 ->first();
 
 
-            if ($settings) {
+            /*
+            |--------------------------------------------------------------------------
+            | Base Settings Data
+            |--------------------------------------------------------------------------
+            */
 
-                $settingsData = [
+            $settingsData = [
 
-                    'state_id' =>
-                        $request->state_id,
+                'home_address' =>
+                    $request->home_address,
 
-                    'city_id' =>
-                        $request->city_id,
+                'home_latitude' =>
+                    $request->home_latitude,
 
-                    'home_address' =>
-                        $request->home_address,
+                'home_longitude' =>
+                    $request->home_longitude,
 
-                    'home_latitude' =>
-                        $request->home_latitude,
+                'state_id' =>
+                    $request->state_id,
 
-                    'home_longitude' =>
-                        $request->home_longitude,
+                'city_id' =>
+                    $request->city_id,
 
-                    'workplace_name' =>
-                        $request->workplace_name,
+                'workplace_name' =>
+                    $request->workplace_name,
 
-                    'workplace_address' =>
-                        $request->workplace_address,
+                'workplace_address' =>
+                    $request->workplace_address,
 
-                    'workplace_latitude' =>
-                        $request->workplace_latitude,
+                'workplace_latitude' =>
+                    $request->workplace_latitude,
 
-                    'workplace_longitude' =>
-                        $request->workplace_longitude,
+                'workplace_longitude' =>
+                    $request->workplace_longitude,
 
-                    'available_seats' =>
-                        $request->available_seats,
+                'available_seats' =>
+                    $request->available_seats,
 
-                    'commute_date' =>
-                        $request->commute_date,
+                'is_active' =>
+                    true,
 
-                    'updated_at' =>
-                        now(),
-                ];
+                'updated_at' =>
+                    now(),
+            ];
 
 
-                if (
-                    $trip->direction
-                    === 'home_to_work'
-                ) {
+            /*
+            |--------------------------------------------------------------------------
+            | Direction Specific Shift Time
+            |--------------------------------------------------------------------------
+            */
 
-                    $settingsData[
-                        'shift_start_time'
-                    ] =
-                        $request->shift_time;
+            if (
+                $trip->direction === 'home_to_work'
+            ) {
 
-                } else {
+                $settingsData[
+                    'shift_start_time'
+                ] =
+                    $request->shift_time;
 
-                    $settingsData[
-                        'shift_end_time'
-                    ] =
-                        $request->shift_time;
-                }
+            } elseif (
+                $trip->direction === 'work_to_home'
+            ) {
 
+                $settingsData[
+                    'shift_end_time'
+                ] =
+                    $request->shift_time;
+            }
+
+
+            /*
+            |--------------------------------------------------------------------------
+            | Update Existing New-Date Settings
+            |--------------------------------------------------------------------------
+            */
+
+            if ($newSettings) {
 
                 DB::table(
                     'driver_commute_settings'
@@ -2092,12 +2142,263 @@ class DriverTripController extends Controller
 
                 ->where(
                     'id',
-                    $settings->id
+                    $newSettings->id
                 )
 
                 ->update(
                     $settingsData
                 );
+
+            } else {
+
+                /*
+                |--------------------------------------------------------------------------
+                | Create New-Date Settings
+                |--------------------------------------------------------------------------
+                */
+
+                $settingsData[
+                    'user_id'
+                ] =
+                    $user->id;
+
+                $settingsData[
+                    'commute_date'
+                ] =
+                    $request->commute_date;
+
+                $settingsData[
+                    'created_at'
+                ] =
+                    now();
+
+
+                /*
+                * Set the opposite direction time to NULL
+                * because this is a new settings row.
+                */
+
+                if (
+                    $trip->direction === 'home_to_work'
+                ) {
+
+                    $settingsData[
+                        'shift_end_time'
+                    ] =
+                        null;
+
+                } else {
+
+                    $settingsData[
+                        'shift_start_time'
+                    ] =
+                        null;
+                }
+
+
+                DB::table(
+                    'driver_commute_settings'
+                )
+
+                ->insert(
+                    $settingsData
+                );
+            }
+
+
+            /*
+            |--------------------------------------------------------------------------
+            | Clean Old Date Settings
+            |--------------------------------------------------------------------------
+            |
+            | Only required when trip date changed.
+            |
+            */
+
+            if (
+                $oldCommuteDate
+                !==
+                $request->commute_date
+            ) {
+
+                $oldSettings =
+                    DB::table(
+                        'driver_commute_settings'
+                    )
+
+                    ->where(
+                        'user_id',
+                        $user->id
+                    )
+
+                    ->where(
+                        'commute_date',
+                        $oldCommuteDate
+                    )
+
+                    ->first();
+
+
+                if ($oldSettings) {
+
+                    /*
+                    |--------------------------------------------------------------------------
+                    | Check Remaining Trips On Old Date
+                    |--------------------------------------------------------------------------
+                    |
+                    | Important:
+                    | The current trip has already been moved to the new date.
+                    |
+                    */
+
+                    $remainingHomeToWork =
+                        DB::table('trips')
+
+                        ->where(
+                            'driver_id',
+                            $user->id
+                        )
+
+                        ->where(
+                            'trip_date',
+                            $oldCommuteDate
+                        )
+
+                        ->where(
+                            'direction',
+                            'home_to_work'
+                        )
+
+                        ->whereIn(
+                            'status',
+                            [
+                                'scheduled',
+                                'active',
+                            ]
+                        )
+
+                        ->exists();
+
+
+                    $remainingWorkToHome =
+                        DB::table('trips')
+
+                        ->where(
+                            'driver_id',
+                            $user->id
+                        )
+
+                        ->where(
+                            'trip_date',
+                            $oldCommuteDate
+                        )
+
+                        ->where(
+                            'direction',
+                            'work_to_home'
+                        )
+
+                        ->whereIn(
+                            'status',
+                            [
+                                'scheduled',
+                                'active',
+                            ]
+                        )
+
+                        ->exists();
+
+
+                    /*
+                    |--------------------------------------------------------------------------
+                    | No Active/Scheduled Trips Remain On Old Date
+                    |--------------------------------------------------------------------------
+                    */
+
+                    if (
+                        !$remainingHomeToWork
+                        &&
+                        !$remainingWorkToHome
+                    ) {
+
+                        DB::table(
+                            'driver_commute_settings'
+                        )
+
+                        ->where(
+                            'id',
+                            $oldSettings->id
+                        )
+
+                        ->update([
+
+                            'shift_start_time' =>
+                                null,
+
+                            'shift_end_time' =>
+                                null,
+
+                            'is_active' =>
+                                false,
+
+                            'updated_at' =>
+                                now(),
+                        ]);
+
+                    } else {
+
+                        /*
+                        |--------------------------------------------------------------------------
+                        | At Least One Direction Still Exists On Old Date
+                        |--------------------------------------------------------------------------
+                        */
+
+                        $oldUpdate = [
+
+                            'is_active' =>
+                                true,
+
+                            'updated_at' =>
+                                now(),
+                        ];
+
+
+                        if (
+                            !$remainingHomeToWork
+                        ) {
+
+                            $oldUpdate[
+                                'shift_start_time'
+                            ] =
+                                null;
+                        }
+
+
+                        if (
+                            !$remainingWorkToHome
+                        ) {
+
+                            $oldUpdate[
+                                'shift_end_time'
+                            ] =
+                                null;
+                        }
+
+
+                        DB::table(
+                            'driver_commute_settings'
+                        )
+
+                        ->where(
+                            'id',
+                            $oldSettings->id
+                        )
+
+                        ->update(
+                            $oldUpdate
+                        );
+                    }
+                }
             }
 
 
