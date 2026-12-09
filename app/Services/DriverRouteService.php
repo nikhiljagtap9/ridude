@@ -129,8 +129,7 @@ class DriverRouteService
 
                 return [
                     'status' => false,
-                    'message' =>
-                        'Invalid route distance.',
+                    'message' => 'Home and workplace locations must be different. Please select a valid destination.',
                 ];
             }
 
