@@ -11,6 +11,7 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 use Illuminate\Support\Facades\Storage;
 use Throwable;
+use App\Http\Controllers\FirebaseNotificationController;
 
 class DriverTripController extends Controller
 {
@@ -218,64 +219,6 @@ class DriverTripController extends Controller
                         'Selected city does not belong to selected state.'
                 ], 422);
             }
-
-
-            /*
-            |--------------------------------------------------------------------------
-            | Duplicate Active Trip Check
-            |--------------------------------------------------------------------------
-            |
-            | Cancelled / completed trips are ignored.
-            |
-            | Same driver cannot have another scheduled/active trip
-            | for the same date and direction.
-            |
-            */
-
-            $duplicateTrip =
-                DB::table('trips')
-
-                ->where(
-                    'driver_id',
-                    $user->id
-                )
-
-                ->where(
-                    'trip_date',
-                    $request->commute_date
-                )
-
-                ->where(
-                    'direction',
-                    $trip->direction
-                )
-
-                ->where(
-                    'id',
-                    '!=',
-                    $trip->id
-                )
-
-                ->whereIn(
-                    'status',
-                    [
-                        'scheduled',
-                        'active',
-                    ]
-                )
-
-                ->exists();
-
-
-            if ($duplicateTrip) {
-
-                return response()->json([
-                    'status' => false,
-                    'message' =>
-                        'You already have a trip for this date and direction.',
-                ], 422);
-            }
-
 
             /*
             |--------------------------------------------------------------------------
@@ -5268,6 +5211,32 @@ class DriverTripController extends Controller
 
             ], 500);
         }
+    }
+
+
+    function sendTestNotification(){
+        
+       // $firebaseController = new FirebaseNotificationController();
+        $fcmnoti = new FirebaseNotificationController();
+      //  $token = $verifySingleBus->fcm_no;
+        $token = 'dWqoSJTSR1Ghho6oQEiekI:APA91bHUHrLw4PNe1bnDNDdqZOYkVS3Sw1xeazZhJFk2VzM2s2pgVZCddz_G52lBmpV1KK0dDZLcnGbtaAd55OXzGt4OrsUz7lQ7zpRdgkbSbgGSaVTGah4';
+        $imageUrl = '';
+        $source = '';
+        $action = '';
+        $actionDestination = '';
+        $title = 'test notification';
+        $body = 'This is a test notification';
+        $result = $fcmnoti->sendSingleNotification(
+            $title, 
+            $body, 
+            $imageUrl, 
+            $source, 
+            $action, 
+            $actionDestination, 
+            $token
+        );
+
+        dd($result);
     }
 
 }    
