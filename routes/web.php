@@ -11,6 +11,8 @@ use App\Http\Controllers\Admin\TripController;
 use App\Http\Controllers\Admin\WorkplaceController;
 use App\Http\Controllers\Admin\TripTransactionController;
 use App\Http\Controllers\Admin\FareCalculationController;
+use App\Http\Controllers\Api\DriverTripController;
+use Illuminate\Support\Facades\Artisan;
 
 
 
@@ -22,6 +24,22 @@ Route::get('/cron/riders-auto-allocate', function () {
         'status' => true,
         'message' => 'Rider auto allocation cron executed.',
         'output' => Artisan::output(),
+    ]);
+});
+
+
+Route::get('/cron/rider-arrival-notification', function () {
+
+    Artisan::call(
+        'ridude:send-arrival-notification'
+    );
+
+    return response()->json([
+        'status' => true,
+        'message' =>
+            'Rider arrival notification cron executed.',
+        'output' =>
+            Artisan::output(),
     ]);
 });
 
@@ -192,3 +210,6 @@ Route::prefix('admin')
         )->name('logout');
 
     });
+
+
+    Route::get("test-firebase-notification",[DriverTripController::class,'sendTestNotification']);

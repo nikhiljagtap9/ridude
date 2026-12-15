@@ -4,6 +4,7 @@ namespace App\Services;
 
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
+use App\Http\Controllers\FirebaseNotificationController;
 use Carbon\Carbon;
 use Throwable;
 
@@ -764,6 +765,53 @@ class RiderAllocationService
     //         ];
     //     }
     // }
+
+
+    // send notification 
+
+    private function sendPushNotification(
+    $user,
+    string $title,
+    string $body,
+    string $action = '',
+    string $actionDestination = ''
+    ): void {
+        if (
+            !$user ||
+            empty($user->fcm_token)
+        ) {
+            return;
+        }
+
+        try {
+
+            $firebase =
+                new FirebaseNotificationController();
+
+            $firebase->sendSingleNotification(
+                $title,
+                $body,
+                '',
+                $user->device_type ?? 'android',
+                $action,
+                $actionDestination,
+                $user->fcm_token
+            );
+
+        } catch (\Throwable $e) {
+
+            Log::error(
+                'Push notification failed.',
+                [
+                    'user_id' =>
+                        $user->id ?? null,
+
+                    'message' =>
+                        $e->getMessage(),
+                ]
+            );
+        }
+    }
 
 
     /*
@@ -2055,6 +2103,49 @@ class RiderAllocationService
                         return
                             $allocation;
                     }
+
+
+
+                    /*
+                    |--------------------------------------------------------------------------
+                    | Send Allocation Notifications
+                    |--------------------------------------------------------------------------
+                    */
+
+                    $rider =
+                        DB::table('users')
+                            ->where(
+                                'id',
+                                $request->rider_id
+                            )
+                            ->first();
+
+
+                    $driver =
+                        DB::table('users')
+                            ->where(
+                                'id',
+                                $allocation['driver_id']
+                            )
+                            ->first();
+
+
+                    $this->sendPushNotification(
+                        $rider,
+                        'Driver Assigned',
+                        'A driver has been assigned to your ride.',
+                        'ride_detail',
+                        (string) $tripRiderId
+                    );
+
+
+                    $this->sendPushNotification(
+                        $driver,
+                        'New Rider Assigned',
+                        'A rider has been assigned to your trip.',
+                        'trip_detail',
+                        (string) $allocation['trip_id']
+                    );
 
 
                     /*

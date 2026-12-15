@@ -36,6 +36,16 @@ class AuthController extends Controller
                     'required',
                     'string'
                 ],
+
+                'fcm_token' => [
+                    'nullable',
+                    'string',
+                ],
+
+                'device_type' => [
+                    'nullable',
+                    'in:android,ios',
+                ],
             ]);
 
 
@@ -206,6 +216,26 @@ class AuthController extends Controller
 
                     ], 403);
                 }
+            }
+
+
+            /*
+            |--------------------------------------------------------------------------
+            | Update FCM Token
+            |--------------------------------------------------------------------------
+            */
+
+            if ($request->filled('fcm_token')) {
+
+                $user->update([
+                    'fcm_token' =>
+                        $request->fcm_token,
+
+                    'device_type' =>
+                        $request->device_type
+                        ?? $user->device_type
+                        ?? 'android',
+                ]);
             }
 
 

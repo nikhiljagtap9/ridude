@@ -2618,6 +2618,48 @@ class DriverTripController extends Controller
             DB::commit();
 
 
+            /*
+            |--------------------------------------------------------------------------
+            | Driver Trip Cancelled Notification
+            |--------------------------------------------------------------------------
+            */
+
+            if (!empty($user->fcm_token)) {
+
+                try {
+
+                    $firebase =
+                        new FirebaseNotificationController();
+
+                    $firebase->sendSingleNotification(
+                        'Trip Cancelled',
+                        'Your scheduled trip has been cancelled successfully.',
+                        '',
+                        $user->device_type ?? 'android',
+                        'trip_detail',
+                        (string) $trip->id,
+                        $user->fcm_token
+                    );
+
+                } catch (\Throwable $e) {
+
+                    \Log::error(
+                        'Driver trip cancellation notification failed.',
+                        [
+                            'trip_id' =>
+                                $trip->id,
+
+                            'driver_id' =>
+                                $user->id,
+
+                            'message' =>
+                                $e->getMessage(),
+                        ]
+                    );
+                }
+            }
+
+
             return response()->json([
 
                 'status' =>
@@ -2681,282 +2723,24 @@ class DriverTripController extends Controller
     }
 
     public function myTrip(Request $request)
-{
-    $user = $request->user();
-
-
-    if ($user->role !== 'driver') {
-
-        return response()->json([
-            'status' => false,
-            'message' => 'Driver access only.'
-        ], 403);
-    }
-
-
-    $date = $request->date
-        ?? now()->toDateString();
-
-
-    $trip = DB::table('trips')
-
-        ->where(
-            'driver_id',
-            $user->id
-        )
-
-        ->where(
-            'trip_date',
-            $date
-        )
-
-        ->whereIn(
-            'status',
-            [
-                'scheduled',
-                'active'
-            ]
-        )
-
-        ->orderBy(
-            'departure_time'
-        )
-
-        ->first();
-
-
-    if (!$trip) {
-
-        return response()->json([
-            'status' => true,
-            'message' => 'No trip found.',
-            'data' => null
-        ]);
-    }
-
-
-    $riders = DB::table(
-        'trip_riders as tr'
-    )
-
-        ->join(
-            'users as rider',
-            'rider.id',
-            '=',
-            'tr.rider_id'
-        )
-
-        ->leftJoin(
-            'rider_profiles as rp',
-            'rp.user_id',
-            '=',
-            'rider.id'
-        )
-
-        ->where(
-            'tr.trip_id',
-            $trip->id
-        )
-
-        ->where(
-            'tr.booking_status',
-            'confirmed'
-        )
-
-        ->orderBy(
-            'tr.stop_order'
-        )
-
-        ->select(
-            'tr.id as trip_rider_id',
-            'rider.id as rider_id',
-            'rider.full_name',
-            'rp.profile_photo',
-            'tr.pickup_address',
-            'tr.pickup_latitude',
-            'tr.pickup_longitude',
-            'tr.estimated_pickup_time',
-            'tr.stop_order',
-            'tr.ride_status'
-        )
-
-        ->get();
-
-
-    /*
-    |--------------------------------------------------------------------------
-    | Edit / Cancel Permission
-    |--------------------------------------------------------------------------
-    |
-    | Driver can edit or cancel only when:
-    |
-    | 1. Trip status = scheduled
-    | 2. Trip departure is more than 4 hours away
-    | 3. No active rider is allocated
-    |
-    */
-
-    $canEdit = false;
-    $canCancel = false;
-
-    $editReason = null;
-    $cancelReason = null;
-
-
-    if ($trip->status !== 'scheduled') {
-
-        $editReason =
-            'Only scheduled trips can be edited.';
-
-        $cancelReason =
-            'Only scheduled trips can be cancelled.';
-
-    } else {
-
-        $tripDateTime =
-            Carbon::createFromFormat(
-                'Y-m-d H:i:s',
-                $trip->trip_date
-                . ' '
-                . $trip->departure_time,
-                config('app.timezone')
-            );
-
-
-        $now =
-            Carbon::now(
-                config('app.timezone')
-            );
-
-
-        $lockTime =
-            $tripDateTime
-                ->copy()
-                ->subHours(4);
-
-
-        /*
-         * Check allocated riders.
-         */
-
-        $hasAllocatedRiders =
-            DB::table('trip_riders')
-
-            ->where(
-                'trip_id',
-                $trip->id
-            )
-
-            ->where(
-                'booking_status',
-                '!=',
-                'cancelled'
-            )
-
-            ->whereIn(
-                'allocation_status',
-                [
-                    'allocated',
-                    'finalized',
-                ]
-            )
-
-            ->exists();
-
-
-        if ($hasAllocatedRiders) {
-
-            $editReason =
-                'Trip cannot be edited because riders are already allocated.';
-
-            $cancelReason =
-                'Trip cannot be cancelled because riders are already allocated.';
-
-        } elseif (
-            $now->greaterThanOrEqualTo(
-                $lockTime
-            )
-        ) {
-
-            $editReason =
-                'Trip cannot be edited within 4 hours of departure.';
-
-            $cancelReason =
-                'Trip cannot be cancelled within 4 hours of departure.';
-
-        } else {
-
-            $canEdit = true;
-            $canCancel = true;
-        }
-    }
-
-
-    return response()->json([
-        'status' => true,
-
-        'data' => [
-
-            'trip' => $trip,
-
-            /*
-            |--------------------------------------------------------------------------
-            | Mobile Permissions
-            |--------------------------------------------------------------------------
-            */
-
-            'permissions' => [
-
-                'can_edit' =>
-                    $canEdit,
-
-                'can_cancel' =>
-                    $canCancel,
-
-                'edit_reason' =>
-                    $editReason,
-
-                'cancel_reason' =>
-                    $cancelReason,
-            ],
-
-            'riders' =>
-                $riders,
-
-            'seats_filled' =>
-                $riders->count(),
-
-            'seats_available' =>
-                max(
-                    0,
-                    $trip->available_seats
-                    - $riders->count()
-                )
-        ]
-    ]);
-}
-
-    public function startTrip(Request $request)
     {
-        $request->validate([
-            'trip_id' => [
-                'required',
-                'integer',
-                'exists:trips,id'
-            ],
-        ]);
-
         $user = $request->user();
 
-        $tripId = (int) $request->trip_id;
+
+        if ($user->role !== 'driver') {
+
+            return response()->json([
+                'status' => false,
+                'message' => 'Driver access only.'
+            ], 403);
+        }
 
 
-        $updated = DB::table('trips')
+        $date = $request->date
+            ?? now()->toDateString();
 
-            ->where(
-                'id',
-                $tripId
-            )
+
+        $trip = DB::table('trips')
 
             ->where(
                 'driver_id',
@@ -2964,38 +2748,830 @@ class DriverTripController extends Controller
             )
 
             ->where(
-                'status',
-                'scheduled'
+                'trip_date',
+                $date
             )
 
-            ->update([
+            ->whereIn(
+                'status',
+                [
+                    'scheduled',
+                    'active'
+                ]
+            )
 
-                'status' =>
-                    'active',
+            ->orderBy(
+                'departure_time'
+            )
 
-                'started_at' =>
-                    now(),
-
-                'updated_at' =>
-                    now(),
-            ]);
+            ->first();
 
 
-        if (!$updated) {
+        if (!$trip) {
 
             return response()->json([
-                'status' => false,
-                'message' =>
-                    'Unable to start trip.'
-            ], 422);
+                'status' => true,
+                'message' => 'No trip found.',
+                'data' => null
+            ]);
+        }
+
+
+        $riders = DB::table(
+            'trip_riders as tr'
+        )
+
+            ->join(
+                'users as rider',
+                'rider.id',
+                '=',
+                'tr.rider_id'
+            )
+
+            ->leftJoin(
+                'rider_profiles as rp',
+                'rp.user_id',
+                '=',
+                'rider.id'
+            )
+
+            ->where(
+                'tr.trip_id',
+                $trip->id
+            )
+
+            ->where(
+                'tr.booking_status',
+                'confirmed'
+            )
+
+            ->orderBy(
+                'tr.stop_order'
+            )
+
+            ->select(
+                'tr.id as trip_rider_id',
+                'rider.id as rider_id',
+                'rider.full_name',
+                'rp.profile_photo',
+                'tr.pickup_address',
+                'tr.pickup_latitude',
+                'tr.pickup_longitude',
+                'tr.estimated_pickup_time',
+                'tr.stop_order',
+                'tr.ride_status'
+            )
+
+            ->get();
+
+
+        /*
+        |--------------------------------------------------------------------------
+        | Edit / Cancel Permission
+        |--------------------------------------------------------------------------
+        |
+        | Driver can edit or cancel only when:
+        |
+        | 1. Trip status = scheduled
+        | 2. Trip departure is more than 4 hours away
+        | 3. No active rider is allocated
+        |
+        */
+
+        $canEdit = false;
+        $canCancel = false;
+
+        $editReason = null;
+        $cancelReason = null;
+
+
+        if ($trip->status !== 'scheduled') {
+
+            $editReason =
+                'Only scheduled trips can be edited.';
+
+            $cancelReason =
+                'Only scheduled trips can be cancelled.';
+
+        } else {
+
+            $tripDateTime =
+                Carbon::createFromFormat(
+                    'Y-m-d H:i:s',
+                    $trip->trip_date
+                    . ' '
+                    . $trip->departure_time,
+                    config('app.timezone')
+                );
+
+
+            $now =
+                Carbon::now(
+                    config('app.timezone')
+                );
+
+
+            $lockTime =
+                $tripDateTime
+                    ->copy()
+                    ->subHours(4);
+
+
+            /*
+            * Check allocated riders.
+            */
+
+            $hasAllocatedRiders =
+                DB::table('trip_riders')
+
+                ->where(
+                    'trip_id',
+                    $trip->id
+                )
+
+                ->where(
+                    'booking_status',
+                    '!=',
+                    'cancelled'
+                )
+
+                ->whereIn(
+                    'allocation_status',
+                    [
+                        'allocated',
+                        'finalized',
+                    ]
+                )
+
+                ->exists();
+
+
+            if ($hasAllocatedRiders) {
+
+                $editReason =
+                    'Trip cannot be edited because riders are already allocated.';
+
+                $cancelReason =
+                    'Trip cannot be cancelled because riders are already allocated.';
+
+            } elseif (
+                $now->greaterThanOrEqualTo(
+                    $lockTime
+                )
+            ) {
+
+                $editReason =
+                    'Trip cannot be edited within 4 hours of departure.';
+
+                $cancelReason =
+                    'Trip cannot be cancelled within 4 hours of departure.';
+
+            } else {
+
+                $canEdit = true;
+                $canCancel = true;
+            }
         }
 
 
         return response()->json([
             'status' => true,
-            'message' =>
-                'Trip started successfully.'
+
+            'data' => [
+
+                'trip' => $trip,
+
+                /*
+                |--------------------------------------------------------------------------
+                | Mobile Permissions
+                |--------------------------------------------------------------------------
+                */
+
+                'permissions' => [
+
+                    'can_edit' =>
+                        $canEdit,
+
+                    'can_cancel' =>
+                        $canCancel,
+
+                    'edit_reason' =>
+                        $editReason,
+
+                    'cancel_reason' =>
+                        $cancelReason,
+                ],
+
+                'riders' =>
+                    $riders,
+
+                'seats_filled' =>
+                    $riders->count(),
+
+                'seats_available' =>
+                    max(
+                        0,
+                        $trip->available_seats
+                        - $riders->count()
+                    )
+            ]
         ]);
+    }
+
+    // public function startTrip(Request $request)
+    // {
+    //     $request->validate([
+    //         'trip_id' => [
+    //             'required',
+    //             'integer',
+    //             'exists:trips,id'
+    //         ],
+    //     ]);
+
+    //     $user = $request->user();
+
+    //     $tripId = (int) $request->trip_id;
+
+
+    //     $updated = DB::table('trips')
+
+    //         ->where(
+    //             'id',
+    //             $tripId
+    //         )
+
+    //         ->where(
+    //             'driver_id',
+    //             $user->id
+    //         )
+
+    //         ->where(
+    //             'status',
+    //             'scheduled'
+    //         )
+
+    //         ->update([
+
+    //             'status' =>
+    //                 'active',
+
+    //             'started_at' =>
+    //                 now(),
+
+    //             'updated_at' =>
+    //                 now(),
+    //         ]);
+
+
+    //     if (!$updated) {
+
+    //         return response()->json([
+    //             'status' => false,
+    //             'message' =>
+    //                 'Unable to start trip.'
+    //         ], 422);
+    //     }
+
+
+    //     /*
+    //     |--------------------------------------------------------------------------
+    //     | Notify All Riders - Trip Started
+    //     |--------------------------------------------------------------------------
+    //     */
+
+    //     $riders =
+    //         DB::table('trip_riders as tr')
+    //             ->join(
+    //                 'users as u',
+    //                 'u.id',
+    //                 '=',
+    //                 'tr.rider_id'
+    //             )
+    //             ->where(
+    //                 'tr.trip_id',
+    //                 $tripId
+    //             )
+    //             ->where(
+    //                 'tr.booking_status',
+    //                 'confirmed'
+    //             )
+    //             ->whereIn(
+    //                 'tr.allocation_status',
+    //                 [
+    //                     'allocated',
+    //                     'finalized',
+    //                 ]
+    //             )
+    //             ->select(
+    //                 'u.id',
+    //                 'u.fcm_token',
+    //                 'u.device_type'
+    //             )
+    //             ->get();
+
+
+    //     $fcmnoti =
+    //         new FirebaseNotificationController();
+
+
+    //     foreach ($riders as $rider) {
+
+    //         if (empty($rider->fcm_token)) {
+    //             continue;
+    //         }
+
+    //         try {
+
+    //             $fcmnoti->sendSingleNotification(
+    //                 'Trip Started',
+    //                 'Your driver has started the trip.',
+    //                 '',
+    //                 $rider->device_type ?? 'android',
+    //                 'trip_detail',
+    //                 (string) $tripId,
+    //                 $rider->fcm_token
+    //             );
+
+    //         } catch (\Throwable $e) {
+
+    //             \Log::error(
+    //                 'Trip start notification failed.',
+    //                 [
+    //                     'trip_id' =>
+    //                         $tripId,
+
+    //                     'rider_id' =>
+    //                         $rider->id,
+
+    //                     'message' =>
+    //                         $e->getMessage(),
+    //                 ]
+    //             );
+    //         }
+    //     }
+
+
+    //     return response()->json([
+    //         'status' => true,
+    //         'message' =>
+    //             'Trip started successfully.'
+    //     ]);
+    // }
+
+    public function startTrip(
+    Request $request,
+    DriverRouteService $routeService
+    ) {
+        try {
+
+            $request->validate([
+                'trip_id' => [
+                    'required',
+                    'integer',
+                    'exists:trips,id'
+                ],
+            ]);
+
+
+            $user =
+                $request->user();
+
+            $tripId =
+                (int) $request->trip_id;
+
+
+            /*
+            |--------------------------------------------------------------------------
+            | Get Scheduled Trip
+            |--------------------------------------------------------------------------
+            */
+
+            $trip =
+                DB::table('trips')
+
+                    ->where(
+                        'id',
+                        $tripId
+                    )
+
+                    ->where(
+                        'driver_id',
+                        $user->id
+                    )
+
+                    ->where(
+                        'status',
+                        'scheduled'
+                    )
+
+                    ->first();
+
+
+            if (!$trip) {
+
+                return response()->json([
+                    'status' => false,
+                    'message' =>
+                        'Scheduled trip not found.'
+                ], 404);
+            }
+
+
+            /*
+            |--------------------------------------------------------------------------
+            | Start Trip
+            |--------------------------------------------------------------------------
+            */
+
+            $updated =
+                DB::table('trips')
+
+                    ->where(
+                        'id',
+                        $tripId
+                    )
+
+                    ->where(
+                        'driver_id',
+                        $user->id
+                    )
+
+                    ->where(
+                        'status',
+                        'scheduled'
+                    )
+
+                    ->update([
+
+                        'status' =>
+                            'active',
+
+                        'started_at' =>
+                            now(),
+
+                        'updated_at' =>
+                            now(),
+                    ]);
+
+
+            if (!$updated) {
+
+                return response()->json([
+                    'status' => false,
+                    'message' =>
+                        'Unable to start trip.'
+                ], 422);
+            }
+
+
+            /*
+            |--------------------------------------------------------------------------
+            | Get Waiting Riders
+            |--------------------------------------------------------------------------
+            */
+
+            $riders =
+                DB::table('trip_riders')
+
+                    ->where(
+                        'trip_id',
+                        $tripId
+                    )
+
+                    ->where(
+                        'booking_status',
+                        'confirmed'
+                    )
+
+                    ->whereIn(
+                        'allocation_status',
+                        [
+                            'allocated',
+                            'finalized',
+                        ]
+                    )
+
+                    ->where(
+                        'ride_status',
+                        'waiting'
+                    )
+
+                    ->orderBy(
+                        'stop_order'
+                    )
+
+                    ->get();
+
+
+            /*
+            |--------------------------------------------------------------------------
+            | Starting Point
+            |--------------------------------------------------------------------------
+            */
+
+            $currentLat =
+                (float)
+                $trip->start_latitude;
+
+            $currentLng =
+                (float)
+                $trip->start_longitude;
+
+            $estimatedTime =
+                Carbon::now(
+                    config('app.timezone')
+                );
+
+
+            /*
+            |--------------------------------------------------------------------------
+            | Calculate Estimated Pickup Time
+            |--------------------------------------------------------------------------
+            */
+
+            foreach ($riders as $rider) {
+
+                if (
+                    empty($rider->pickup_latitude)
+                    ||
+                    empty($rider->pickup_longitude)
+                ) {
+                    continue;
+                }
+
+
+                $route =
+                    $routeService->calculate(
+                        $currentLat,
+                        $currentLng,
+                        (float)
+                        $rider->pickup_latitude,
+                        (float)
+                        $rider->pickup_longitude
+                    );
+
+
+                if (
+                    !$route['status']
+                ) {
+
+                    \Log::warning(
+                        'Unable to calculate rider pickup ETA.',
+                        [
+                            'trip_id' =>
+                                $tripId,
+
+                            'trip_rider_id' =>
+                                $rider->id,
+
+                            'message' =>
+                                $route['message']
+                                ?? null,
+                        ]
+                    );
+
+                    continue;
+                }
+
+
+                $durationMinutes =
+                    (int) (
+                        $route[
+                            'duration_minutes'
+                        ]
+                        ?? 0
+                    );
+
+
+                if (
+                    $durationMinutes <= 0
+                ) {
+                    continue;
+                }
+
+
+                /*
+                |--------------------------------------------------------------------------
+                | Estimated Arrival
+                |--------------------------------------------------------------------------
+                */
+
+                $estimatedTime =
+                    $estimatedTime
+                        ->copy()
+                        ->addMinutes(
+                            $durationMinutes
+                        );
+
+
+                DB::table(
+                    'trip_riders'
+                )
+
+                ->where(
+                    'id',
+                    $rider->id
+                )
+
+                ->update([
+
+                    'estimated_pickup_time' =>
+                        $estimatedTime
+                            ->format(
+                                'Y-m-d H:i:s'
+                            ),
+
+                    'arrival_notification_sent' =>
+                        false,
+
+                    'updated_at' =>
+                        now(),
+                ]);
+
+
+                /*
+                |--------------------------------------------------------------------------
+                | Next Rider Starts From Previous Pickup Point
+                |--------------------------------------------------------------------------
+                */
+
+                $currentLat =
+                    (float)
+                    $rider->pickup_latitude;
+
+                $currentLng =
+                    (float)
+                    $rider->pickup_longitude;
+            }
+
+            /*
+            |--------------------------------------------------------------------------
+            | Send Trip Started Notification To All Riders
+            |--------------------------------------------------------------------------
+            */
+
+            $notificationRiders =
+                DB::table('trip_riders as tr')
+
+                    ->join(
+                        'users as u',
+                        'u.id',
+                        '=',
+                        'tr.rider_id'
+                    )
+
+                    ->where(
+                        'tr.trip_id',
+                        $tripId
+                    )
+
+                    ->where(
+                        'tr.booking_status',
+                        'confirmed'
+                    )
+
+                    ->whereIn(
+                        'tr.allocation_status',
+                        [
+                            'allocated',
+                            'finalized',
+                        ]
+                    )
+
+                    ->where(
+                        'tr.ride_status',
+                        'waiting'
+                    )
+
+                    ->whereNotNull(
+                        'u.fcm_token'
+                    )
+
+                    ->select(
+                        'u.id as rider_id',
+                        'u.fcm_token',
+                        'u.device_type'
+                    )
+
+                    ->get();
+
+
+            $firebase =
+                new FirebaseNotificationController();
+
+
+            foreach (
+                $notificationRiders
+                as $notificationRider
+            ) {
+
+                try {
+
+                    $result =
+                        $firebase
+                            ->sendSingleNotification(
+                                'Trip Started',
+                                'Your driver has started the trip.',
+                                '',
+                                $notificationRider->device_type
+                                    ?? 'android',
+                                'trip_detail',
+                                (string) $tripId,
+                                $notificationRider->fcm_token
+                            );
+
+
+                    if ($result === true) {
+
+                        \Log::info(
+                            'Trip started notification sent.',
+                            [
+                                'trip_id' =>
+                                    $tripId,
+
+                                'rider_id' =>
+                                    $notificationRider
+                                        ->rider_id,
+                            ]
+                        );
+
+                    } else {
+
+                        \Log::warning(
+                            'Trip started notification failed.',
+                            [
+                                'trip_id' =>
+                                    $tripId,
+
+                                'rider_id' =>
+                                    $notificationRider
+                                        ->rider_id,
+
+                                'result' =>
+                                    $result,
+                            ]
+                        );
+                    }
+
+
+                } catch (\Throwable $e) {
+
+                    \Log::error(
+                        'Trip started rider notification error.',
+                        [
+                            'trip_id' =>
+                                $tripId,
+
+                            'rider_id' =>
+                                $notificationRider
+                                    ->rider_id,
+
+                            'message' =>
+                                $e->getMessage(),
+                        ]
+                    );
+                }
+            }
+
+            /*
+            |--------------------------------------------------------------------------
+            | Success
+            |--------------------------------------------------------------------------
+            */
+
+            return response()->json([
+
+                'status' => true,
+
+                'message' =>
+                    'Trip started successfully.',
+
+            ], 200);
+
+
+        } catch (\Throwable $e) {
+
+            \Log::error(
+                'Start trip failed.',
+                [
+                    'message' =>
+                        $e->getMessage(),
+
+                    'file' =>
+                        $e->getFile(),
+
+                    'line' =>
+                        $e->getLine(),
+                ]
+            );
+
+
+            return response()->json([
+                'status' => false,
+                'message' =>
+                    'Unable to start trip.',
+            ], 500);
+        }
     }
 
     public function pickupRider(Request $request)
@@ -3367,6 +3943,127 @@ class DriverTripController extends Controller
 
 
             DB::commit();
+
+
+            /*
+            |--------------------------------------------------------------------------
+            | Trip Completed Notifications
+            |--------------------------------------------------------------------------
+            */
+
+            $firebase =
+                new FirebaseNotificationController();
+
+
+            /*
+            |--------------------------------------------------------------------------
+            | Notify Driver
+            |--------------------------------------------------------------------------
+            */
+
+            if (!empty($user->fcm_token)) {
+
+                try {
+
+                    $firebase->sendSingleNotification(
+                        'Trip Completed',
+                        'Your trip has been completed successfully.',
+                        '',
+                        $user->device_type ?? 'android',
+                        'trip_detail',
+                        (string) $tripId,
+                        $user->fcm_token
+                    );
+
+                } catch (\Throwable $e) {
+
+                    \Log::error(
+                        'Driver trip completion notification failed.',
+                        [
+                            'trip_id' =>
+                                $tripId,
+
+                            'driver_id' =>
+                                $user->id,
+
+                            'message' =>
+                                $e->getMessage(),
+                        ]
+                    );
+                }
+            }
+
+
+            /*
+            |--------------------------------------------------------------------------
+            | Notify Riders
+            |--------------------------------------------------------------------------
+            */
+
+            $riders =
+                DB::table('trip_riders as tr')
+
+                    ->join(
+                        'users as u',
+                        'u.id',
+                        '=',
+                        'tr.rider_id'
+                    )
+
+                    ->where(
+                        'tr.trip_id',
+                        $tripId
+                    )
+
+                    ->where(
+                        'tr.booking_status',
+                        'completed'
+                    )
+
+                    ->whereNotNull(
+                        'u.fcm_token'
+                    )
+
+                    ->select(
+                        'u.id',
+                        'u.fcm_token',
+                        'u.device_type'
+                    )
+
+                    ->get();
+
+
+            foreach ($riders as $rider) {
+
+                try {
+
+                    $firebase->sendSingleNotification(
+                        'Trip Completed',
+                        'Your trip has been completed successfully. Thank you for riding with RIDUDE.',
+                        '',
+                        $rider->device_type ?? 'android',
+                        'trip_detail',
+                        (string) $tripId,
+                        $rider->fcm_token
+                    );
+
+                } catch (\Throwable $e) {
+
+                    \Log::error(
+                        'Rider trip completion notification failed.',
+                        [
+                            'trip_id' =>
+                                $tripId,
+
+                            'rider_id' =>
+                                $rider->id,
+
+                            'message' =>
+                                $e->getMessage(),
+                        ]
+                    );
+                }
+            }
 
 
             return response()->json([
@@ -5026,30 +5723,30 @@ class DriverTripController extends Controller
     }
 
 
-    function sendTestNotification(){
+    // function sendTestNotification(){
         
-       // $firebaseController = new FirebaseNotificationController();
-        $fcmnoti = new FirebaseNotificationController();
-      //  $token = $verifySingleBus->fcm_no;
-        $token = 'dWqoSJTSR1Ghho6oQEiekI:APA91bHUHrLw4PNe1bnDNDdqZOYkVS3Sw1xeazZhJFk2VzM2s2pgVZCddz_G52lBmpV1KK0dDZLcnGbtaAd55OXzGt4OrsUz7lQ7zpRdgkbSbgGSaVTGah4';
-        $imageUrl = '';
-        $source = '';
-        $action = '';
-        $actionDestination = '';
-        $title = 'test notification';
-        $body = 'This is a test notification';
-        $result = $fcmnoti->sendSingleNotification(
-            $title, 
-            $body, 
-            $imageUrl, 
-            $source, 
-            $action, 
-            $actionDestination, 
-            $token
-        );
+    //    // $firebaseController = new FirebaseNotificationController();
+    //     $fcmnoti = new FirebaseNotificationController();
+    //   //  $token = $verifySingleBus->fcm_no;
+    //     $token = 'dWqoSJTSR1Ghho6oQEiekI:APA91bHUHrLw4PNe1bnDNDdqZOYkVS3Sw1xeazZhJFk2VzM2s2pgVZCddz_G52lBmpV1KK0dDZLcnGbtaAd55OXzGt4OrsUz7lQ7zpRdgkbSbgGSaVTGah4';
+    //     $imageUrl = '';
+    //     $source = '';
+    //     $action = '';
+    //     $actionDestination = '';
+    //     $title = 'test notification';
+    //     $body = 'This is a test notification';
+    //     $result = $fcmnoti->sendSingleNotification(
+    //         $title, 
+    //         $body, 
+    //         $imageUrl, 
+    //         $source, 
+    //         $action, 
+    //         $actionDestination, 
+    //         $token
+    //     );
 
-        dd($result);
-    }
+    //     dd($result);
+    // }
 
 }    
     

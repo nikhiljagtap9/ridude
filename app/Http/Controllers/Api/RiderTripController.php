@@ -8,6 +8,7 @@ use Illuminate\Support\Facades\DB;
 use Throwable;
 use Carbon\Carbon;
 use Illuminate\Support\Facades\Storage;
+use App\Http\Controllers\FirebaseNotificationController;
 
 class RiderTripController extends Controller
 {
@@ -973,6 +974,28 @@ class RiderTripController extends Controller
 
             DB::commit();
 
+            /*
+            |--------------------------------------------------------------------------
+            | Ride Request Submitted Notification
+            |--------------------------------------------------------------------------
+            */
+
+            if (!empty($user->fcm_token)) {
+
+                $fcmnoti =
+                    new FirebaseNotificationController();
+
+                $fcmnoti->sendSingleNotification(
+                    'Ride Request Submitted',
+                    'Your ride request has been submitted successfully.',
+                    '',
+                    $user->device_type ?? 'android',
+                    'ride_request',
+                    '',
+                    $user->fcm_token
+                );
+            }
+
 
             /*
             |--------------------------------------------------------------------------
@@ -1704,6 +1727,47 @@ class RiderTripController extends Controller
 
 
             DB::commit();
+
+            /*
+            |--------------------------------------------------------------------------
+            | Ride Request Cancelled Notification
+            |--------------------------------------------------------------------------
+            */
+
+            if (!empty($user->fcm_token)) {
+
+                try {
+
+                    $firebase =
+                        new FirebaseNotificationController();
+
+                    $firebase->sendSingleNotification(
+                        'Ride Request Cancelled',
+                        'Your ride request has been cancelled successfully.',
+                        '',
+                        $user->device_type ?? 'android',
+                        'ride_request',
+                        (string) $tripRider->id,
+                        $user->fcm_token
+                    );
+
+                } catch (\Throwable $e) {
+
+                    \Log::error(
+                        'Ride request cancellation notification failed.',
+                        [
+                            'trip_rider_id' =>
+                                $tripRider->id,
+
+                            'rider_id' =>
+                                $user->id,
+
+                            'message' =>
+                                $e->getMessage(),
+                        ]
+                    );
+                }
+            }
 
 
             return response()->json([
@@ -2443,97 +2507,97 @@ class RiderTripController extends Controller
     |--------------------------------------------------------------------------
     */
 
-    public function cancelRequest(
-        Request $request,
-        int $tripRiderId
-    ) {
+    // public function cancelRequest(
+    //     Request $request,
+    //     int $tripRiderId
+    // ) {
 
-        $user =
-            $request->user();
-
-
-        $request->validate([
-
-            'reason' => [
-                'nullable',
-                'string',
-                'max:500',
-            ],
-        ]);
+    //     $user =
+    //         $request->user();
 
 
-        $booking =
-            DB::table(
-                'trip_riders'
-            )
+    //     $request->validate([
 
-            ->where(
-                'id',
-                $tripRiderId
-            )
-
-            ->where(
-                'rider_id',
-                $user->id
-            )
-
-            ->where(
-                'booking_status',
-                '!=',
-                'cancelled'
-            )
-
-            ->first();
+    //         'reason' => [
+    //             'nullable',
+    //             'string',
+    //             'max:500',
+    //         ],
+    //     ]);
 
 
-        if (!$booking) {
+    //     $booking =
+    //         DB::table(
+    //             'trip_riders'
+    //         )
 
-            return response()->json([
-                'status' => false,
-                'message' =>
-                    'Ride request not found.',
-            ], 404);
-        }
+    //         ->where(
+    //             'id',
+    //             $tripRiderId
+    //         )
 
+    //         ->where(
+    //             'rider_id',
+    //             $user->id
+    //         )
 
-        DB::table(
-            'trip_riders'
-        )
+    //         ->where(
+    //             'booking_status',
+    //             '!=',
+    //             'cancelled'
+    //         )
 
-        ->where(
-            'id',
-            $tripRiderId
-        )
-
-        ->update([
-
-            'booking_status' =>
-                'cancelled',
-
-            'allocation_status' =>
-                'cancelled',
-
-            'cancelled_at' =>
-                now(),
-
-            'cancelled_by' =>
-                'rider',
-
-            'cancel_reason' =>
-                $request->reason,
-
-            'updated_at' =>
-                now(),
-        ]);
+    //         ->first();
 
 
-        return response()->json([
-            'status' => true,
+    //     if (!$booking) {
 
-            'message' =>
-                'Ride request cancelled successfully.',
-        ]);
-    }
+    //         return response()->json([
+    //             'status' => false,
+    //             'message' =>
+    //                 'Ride request not found.',
+    //         ], 404);
+    //     }
+
+
+    //     DB::table(
+    //         'trip_riders'
+    //     )
+
+    //     ->where(
+    //         'id',
+    //         $tripRiderId
+    //     )
+
+    //     ->update([
+
+    //         'booking_status' =>
+    //             'cancelled',
+
+    //         'allocation_status' =>
+    //             'cancelled',
+
+    //         'cancelled_at' =>
+    //             now(),
+
+    //         'cancelled_by' =>
+    //             'rider',
+
+    //         'cancel_reason' =>
+    //             $request->reason,
+
+    //         'updated_at' =>
+    //             now(),
+    //     ]);
+
+
+    //     return response()->json([
+    //         'status' => true,
+
+    //         'message' =>
+    //             'Ride request cancelled successfully.',
+    //     ]);
+    // }
 
 
     /*

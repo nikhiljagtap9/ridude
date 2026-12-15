@@ -24,6 +24,8 @@ class User extends Authenticatable
         'approved_at',
         'rejected_at',
         'rejection_reason',
+        'fcm_token',
+        'device_type',
     ];
 
     protected $hidden = [
