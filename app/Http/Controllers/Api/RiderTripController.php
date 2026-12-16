@@ -3206,4 +3206,311 @@ class RiderTripController extends Controller
             ], 500);
         }
     }
+
+
+    // Block Driver
+    public function blockDriver(Request $request)
+    {
+        try {
+
+            $user =
+                $request->user();
+
+
+            if (
+                !$user
+                ||
+                $user->role !== 'rider'
+            ) {
+
+                return response()->json([
+                    'status' => false,
+                    'message' =>
+                        'Rider access only.',
+                ], 403);
+            }
+
+
+            $request->validate([
+
+                'driver_id' => [
+                    'required',
+                    'integer',
+                    'exists:users,id',
+                ],
+
+                'reason' => [
+                    'nullable',
+                    'string',
+                    'max:500',
+                ],
+            ]);
+
+
+            /*
+            |--------------------------------------------------------------------------
+            | Driver Validation
+            |--------------------------------------------------------------------------
+            */
+
+            $driver =
+                DB::table('users')
+
+                    ->where(
+                        'id',
+                        $request->driver_id
+                    )
+
+                    ->where(
+                        'role',
+                        'driver'
+                    )
+
+                    ->first();
+
+
+            if (!$driver) {
+
+                return response()->json([
+                    'status' => false,
+                    'message' =>
+                        'Driver not found.',
+                ], 404);
+            }
+
+
+            /*
+            |--------------------------------------------------------------------------
+            | Cannot Block Yourself
+            |--------------------------------------------------------------------------
+            */
+
+            if (
+                (int) $user->id
+                ===
+                (int) $driver->id
+            ) {
+
+                return response()->json([
+                    'status' => false,
+                    'message' =>
+                        'You cannot block yourself.',
+                ], 422);
+            }
+
+
+            /*
+            |--------------------------------------------------------------------------
+            | Already Blocked
+            |--------------------------------------------------------------------------
+            */
+
+            $alreadyBlocked =
+                DB::table(
+                    'rider_blocked_drivers'
+                )
+
+                ->where(
+                    'rider_id',
+                    $user->id
+                )
+
+                ->where(
+                    'driver_id',
+                    $driver->id
+                )
+
+                ->exists();
+
+
+            if ($alreadyBlocked) {
+
+                return response()->json([
+                    'status' => false,
+                    'message' =>
+                        'Driver is already blocked.',
+                ], 422);
+            }
+
+
+            /*
+            |--------------------------------------------------------------------------
+            | Block Driver
+            |--------------------------------------------------------------------------
+            */
+
+            DB::table(
+                'rider_blocked_drivers'
+            )
+
+            ->insert([
+
+                'rider_id' =>
+                    $user->id,
+
+                'driver_id' =>
+                    $driver->id,
+
+                'reason' =>
+                    $request->reason,
+
+                'created_at' =>
+                    now(),
+
+                'updated_at' =>
+                    now(),
+            ]);
+
+
+            return response()->json([
+                'status' => true,
+                'message' =>
+                    'Driver blocked successfully.',
+            ], 200);
+
+
+        } catch (
+            \Illuminate\Validation\ValidationException $e
+        ) {
+
+            return response()->json([
+                'status' => false,
+                'message' =>
+                    'Validation failed.',
+                'errors' =>
+                    $e->errors(),
+            ], 422);
+
+
+        } catch (\Throwable $e) {
+
+            \Log::error(
+                'Block Driver Error',
+                [
+                    'rider_id' =>
+                        $request->user()->id
+                        ?? null,
+
+                    'driver_id' =>
+                        $request->driver_id
+                        ?? null,
+
+                    'message' =>
+                        $e->getMessage(),
+                ]
+            );
+
+
+            return response()->json([
+                'status' => false,
+                'message' =>
+                    'Unable to block driver.',
+            ], 500);
+        }
+    }
+
+    // Unblock Driver
+    public function unblockDriver(Request $request)
+    {
+        try {
+
+            $user =
+                $request->user();
+
+
+            if (
+                !$user
+                ||
+                $user->role !== 'rider'
+            ) {
+
+                return response()->json([
+                    'status' => false,
+                    'message' =>
+                        'Rider access only.',
+                ], 403);
+            }
+
+
+            $request->validate([
+
+                'driver_id' => [
+                    'required',
+                    'integer',
+                    'exists:users,id',
+                ],
+            ]);
+
+
+            $blocked =
+                DB::table(
+                    'rider_blocked_drivers'
+                )
+
+                ->where(
+                    'rider_id',
+                    $user->id
+                )
+
+                ->where(
+                    'driver_id',
+                    $request->driver_id
+                )
+
+                ->first();
+
+
+            if (!$blocked) {
+
+                return response()->json([
+                    'status' => false,
+                    'message' =>
+                        'Driver is not blocked.',
+                ], 404);
+            }
+
+
+            DB::table(
+                'rider_blocked_drivers'
+            )
+
+            ->where(
+                'id',
+                $blocked->id
+            )
+
+            ->delete();
+
+
+            return response()->json([
+                'status' => true,
+                'message' =>
+                    'Driver unblocked successfully.',
+            ], 200);
+
+
+        } catch (
+            \Illuminate\Validation\ValidationException $e
+        ) {
+
+            return response()->json([
+                'status' => false,
+                'message' =>
+                    'Validation failed.',
+                'errors' =>
+                    $e->errors(),
+            ], 422);
+
+
+        } catch (\Throwable $e) {
+
+            return response()->json([
+                'status' => false,
+                'message' =>
+                    'Unable to unblock driver.',
+                'error' =>
+                    $e->getMessage(),
+            ], 500);
+        }
+    }
 }

@@ -93,7 +93,7 @@ Route::middleware('auth:sanctum')
 
         Route::get(
             '/my-trip',
-            [DriverTripController::class, 'myTrip']
+            [DriverTripController::class, 'myTrips']
         );
 
         Route::post(
@@ -190,6 +190,17 @@ Route::middleware('auth:sanctum')
             '/fare/calculate',
             [FareController::class, 'calculate']
         );
+
+        Route::post(
+        '/drivers/block',
+        [RiderTripController::class, 'blockDriver']
+        );
+
+        Route::post(
+            '/drivers/unblock',
+            [RiderTripController::class, 'unblockDriver']
+        );
+
 });
 
 Route::get('/user', function (Request $request) {

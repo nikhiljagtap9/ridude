@@ -2722,261 +2722,886 @@ class DriverTripController extends Controller
         }
     }
 
-    public function myTrip(Request $request)
+    public function myTrips(Request $request)
     {
-        $user = $request->user();
+        try {
+
+            $user =
+                $request->user();
 
 
-        if ($user->role !== 'driver') {
+            /*
+            |--------------------------------------------------------------------------
+            | Driver Check
+            |--------------------------------------------------------------------------
+            */
 
-            return response()->json([
-                'status' => false,
-                'message' => 'Driver access only.'
-            ], 403);
-        }
+            if (
+                !$user
+                ||
+                $user->role !== 'driver'
+            ) {
 
-
-        $date = $request->date
-            ?? now()->toDateString();
-
-
-        $trip = DB::table('trips')
-
-            ->where(
-                'driver_id',
-                $user->id
-            )
-
-            ->where(
-                'trip_date',
-                $date
-            )
-
-            ->whereIn(
-                'status',
-                [
-                    'scheduled',
-                    'active'
-                ]
-            )
-
-            ->orderBy(
-                'departure_time'
-            )
-
-            ->first();
+                return response()->json([
+                    'status' => false,
+                    'message' =>
+                        'Driver access only.',
+                ], 403);
+            }
 
 
-        if (!$trip) {
-
-            return response()->json([
-                'status' => true,
-                'message' => 'No trip found.',
-                'data' => null
-            ]);
-        }
-
-
-        $riders = DB::table(
-            'trip_riders as tr'
-        )
-
-            ->join(
-                'users as rider',
-                'rider.id',
-                '=',
-                'tr.rider_id'
-            )
-
-            ->leftJoin(
-                'rider_profiles as rp',
-                'rp.user_id',
-                '=',
-                'rider.id'
-            )
-
-            ->where(
-                'tr.trip_id',
-                $trip->id
-            )
-
-            ->where(
-                'tr.booking_status',
-                'confirmed'
-            )
-
-            ->orderBy(
-                'tr.stop_order'
-            )
-
-            ->select(
-                'tr.id as trip_rider_id',
-                'rider.id as rider_id',
-                'rider.full_name',
-                'rp.profile_photo',
-                'tr.pickup_address',
-                'tr.pickup_latitude',
-                'tr.pickup_longitude',
-                'tr.estimated_pickup_time',
-                'tr.stop_order',
-                'tr.ride_status'
-            )
-
-            ->get();
-
-
-        /*
-        |--------------------------------------------------------------------------
-        | Edit / Cancel Permission
-        |--------------------------------------------------------------------------
-        |
-        | Driver can edit or cancel only when:
-        |
-        | 1. Trip status = scheduled
-        | 2. Trip departure is more than 4 hours away
-        | 3. No active rider is allocated
-        |
-        */
-
-        $canEdit = false;
-        $canCancel = false;
-
-        $editReason = null;
-        $cancelReason = null;
-
-
-        if ($trip->status !== 'scheduled') {
-
-            $editReason =
-                'Only scheduled trips can be edited.';
-
-            $cancelReason =
-                'Only scheduled trips can be cancelled.';
-
-        } else {
-
-            $tripDateTime =
-                Carbon::createFromFormat(
-                    'Y-m-d H:i:s',
-                    $trip->trip_date
-                    . ' '
-                    . $trip->departure_time,
-                    config('app.timezone')
-                );
-
+            /*
+            |--------------------------------------------------------------------------
+            | Current Date / Time
+            |--------------------------------------------------------------------------
+            */
 
             $now =
                 Carbon::now(
                     config('app.timezone')
                 );
 
+            $today =
+                $now->toDateString();
 
-            $lockTime =
-                $tripDateTime
-                    ->copy()
-                    ->subHours(4);
+            $currentTime =
+                $now->format('H:i:s');
 
 
             /*
-            * Check allocated riders.
+            |--------------------------------------------------------------------------
+            | Base Query
+            |--------------------------------------------------------------------------
             */
 
-            $hasAllocatedRiders =
-                DB::table('trip_riders')
+            $baseQuery =
+                DB::table('trips as t')
 
-                ->where(
-                    'trip_id',
-                    $trip->id
-                )
+                    ->where(
+                        't.driver_id',
+                        $user->id
+                    )
 
-                ->where(
-                    'booking_status',
-                    '!=',
-                    'cancelled'
-                )
+                    ->select(
 
-                ->whereIn(
-                    'allocation_status',
-                    [
-                        'allocated',
-                        'finalized',
-                    ]
-                )
+                        't.id as trip_id',
 
-                ->exists();
+                        't.trip_date',
 
+                        't.direction',
 
-            if ($hasAllocatedRiders) {
+                        't.departure_time',
 
-                $editReason =
-                    'Trip cannot be edited because riders are already allocated.';
+                        't.start_address',
 
-                $cancelReason =
-                    'Trip cannot be cancelled because riders are already allocated.';
+                        't.start_latitude',
 
-            } elseif (
-                $now->greaterThanOrEqualTo(
-                    $lockTime
-                )
-            ) {
+                        't.start_longitude',
 
-                $editReason =
-                    'Trip cannot be edited within 4 hours of departure.';
+                        't.destination_address',
 
-                $cancelReason =
-                    'Trip cannot be cancelled within 4 hours of departure.';
+                        't.destination_latitude',
 
-            } else {
+                        't.destination_longitude',
 
-                $canEdit = true;
-                $canCancel = true;
-            }
-        }
+                        't.available_seats',
+
+                        't.status',
+
+                        't.started_at',
+
+                        't.completed_at',
+
+                        't.estimated_distance',
+
+                        't.estimated_duration_minutes',
+
+                        't.created_at'
+                    );
 
 
-        return response()->json([
-            'status' => true,
+            /*
+            |--------------------------------------------------------------------------
+            | Upcoming Trips
+            |--------------------------------------------------------------------------
+            |
+            | scheduled future trips
+            | OR
+            | currently active trips
+            |
+            */
 
-            'data' => [
+            $upcoming =
+                (clone $baseQuery)
 
-                'trip' => $trip,
+                    ->whereIn(
+                        't.status',
+                        [
+                            'scheduled',
+                            'active',
+                        ]
+                    )
 
-                /*
-                |--------------------------------------------------------------------------
-                | Mobile Permissions
-                |--------------------------------------------------------------------------
-                */
+                    ->where(function ($query) use (
+                        $today,
+                        $currentTime
+                    ) {
 
-                'permissions' => [
+                        /*
+                        | Active trip always show
+                        */
 
-                    'can_edit' =>
-                        $canEdit,
+                        $query
+                            ->where(
+                                't.status',
+                                'active'
+                            )
 
-                    'can_cancel' =>
-                        $canCancel,
+                            ->orWhere(function ($scheduledQuery) use (
+                                $today,
+                                $currentTime
+                            ) {
 
-                    'edit_reason' =>
-                        $editReason,
+                                $scheduledQuery
+                                    ->where(
+                                        't.status',
+                                        'scheduled'
+                                    )
 
-                    'cancel_reason' =>
-                        $cancelReason,
+                                    ->where(function ($dateQuery) use (
+                                        $today,
+                                        $currentTime
+                                    ) {
+
+                                        /*
+                                        | Future date
+                                        */
+
+                                        $dateQuery
+                                            ->whereDate(
+                                                't.trip_date',
+                                                '>',
+                                                $today
+                                            )
+
+                                            /*
+                                            | Today future time
+                                            */
+
+                                            ->orWhere(function ($todayQuery) use (
+                                                $today,
+                                                $currentTime
+                                            ) {
+
+                                                $todayQuery
+                                                    ->whereDate(
+                                                        't.trip_date',
+                                                        $today
+                                                    )
+
+                                                    ->whereTime(
+                                                        't.departure_time',
+                                                        '>=',
+                                                        $currentTime
+                                                    );
+                                            });
+                                    });
+                            });
+                    })
+
+                    ->orderBy(
+                        't.trip_date',
+                        'asc'
+                    )
+
+                    ->orderBy(
+                        't.departure_time',
+                        'asc'
+                    )
+
+                    ->get();
+
+
+            /*
+            |--------------------------------------------------------------------------
+            | Completed Trips
+            |--------------------------------------------------------------------------
+            */
+
+            $completed =
+                (clone $baseQuery)
+
+                    ->where(
+                        't.status',
+                        'completed'
+                    )
+
+                    ->orderByDesc(
+                        't.trip_date'
+                    )
+
+                    ->orderByDesc(
+                        't.departure_time'
+                    )
+
+                    ->get();
+
+
+            /*
+            |--------------------------------------------------------------------------
+            | Cancelled Trips
+            |--------------------------------------------------------------------------
+            */
+
+            $cancelled =
+                (clone $baseQuery)
+
+                    ->where(
+                        't.status',
+                        'cancelled'
+                    )
+
+                    ->orderByDesc(
+                        't.trip_date'
+                    )
+
+                    ->orderByDesc(
+                        't.departure_time'
+                    )
+
+                    ->get();
+
+
+            /*
+            |--------------------------------------------------------------------------
+            | Attach Rider Data + Permissions
+            |--------------------------------------------------------------------------
+            */
+
+            $prepareTrips =
+                function ($trips) use ($now) {
+
+                    return $trips
+                        ->map(
+                            function ($trip) use ($now) {
+
+                                /*
+                                |--------------------------------------------------------------------------
+                                | Riders
+                                |--------------------------------------------------------------------------
+                                */
+
+                                $riders =
+                                    DB::table(
+                                        'trip_riders as tr'
+                                    )
+
+                                        ->join(
+                                            'users as rider',
+                                            'rider.id',
+                                            '=',
+                                            'tr.rider_id'
+                                        )
+
+                                        ->leftJoin(
+                                            'rider_profiles as rp',
+                                            'rp.user_id',
+                                            '=',
+                                            'rider.id'
+                                        )
+
+                                        ->where(
+                                            'tr.trip_id',
+                                            $trip->trip_id
+                                        )
+
+                                        ->where(
+                                            'tr.booking_status',
+                                            '!=',
+                                            'cancelled'
+                                        )
+
+                                        ->orderBy(
+                                            'tr.stop_order'
+                                        )
+
+                                        ->select(
+
+                                            'tr.id as trip_rider_id',
+
+                                            'rider.id as rider_id',
+
+                                            'rider.full_name',
+
+                                            'rp.profile_photo',
+
+                                            'tr.pickup_address',
+
+                                            'tr.pickup_latitude',
+
+                                            'tr.pickup_longitude',
+
+                                            'tr.dropoff_address',
+
+                                            'tr.dropoff_latitude',
+
+                                            'tr.dropoff_longitude',
+
+                                            'tr.estimated_pickup_time',
+
+                                            'tr.stop_order',
+
+                                            'tr.booking_status',
+
+                                            'tr.allocation_status',
+
+                                            'tr.ride_status',
+
+                                            'tr.fare_amount'
+                                        )
+
+                                        ->get();
+
+
+                                /*
+                                |--------------------------------------------------------------------------
+                                | Permission Defaults
+                                |--------------------------------------------------------------------------
+                                */
+
+                                $canEdit =
+                                    false;
+
+                                $canCancel =
+                                    false;
+
+                                $editReason =
+                                    null;
+
+                                $cancelReason =
+                                    null;
+
+
+                                /*
+                                |--------------------------------------------------------------------------
+                                | Edit / Cancel Permissions
+                                |--------------------------------------------------------------------------
+                                */
+
+                                if (
+                                    $trip->status
+                                    !== 'scheduled'
+                                ) {
+
+                                    $editReason =
+                                        'Only scheduled trips can be edited.';
+
+                                    $cancelReason =
+                                        'Only scheduled trips can be cancelled.';
+
+                                } else {
+
+                                    $tripDateTime =
+                                        Carbon::createFromFormat(
+                                            'Y-m-d H:i:s',
+                                            $trip->trip_date
+                                            . ' '
+                                            . $trip->departure_time,
+                                            config('app.timezone')
+                                        );
+
+
+                                    $lockTime =
+                                        $tripDateTime
+                                            ->copy()
+                                            ->subHours(4);
+
+
+                                    $hasAllocatedRiders =
+                                        DB::table(
+                                            'trip_riders'
+                                        )
+
+                                            ->where(
+                                                'trip_id',
+                                                $trip->trip_id
+                                            )
+
+                                            ->where(
+                                                'booking_status',
+                                                '!=',
+                                                'cancelled'
+                                            )
+
+                                            ->whereIn(
+                                                'allocation_status',
+                                                [
+                                                    'allocated',
+                                                    'finalized',
+                                                ]
+                                            )
+
+                                            ->exists();
+
+
+                                    if (
+                                        $hasAllocatedRiders
+                                    ) {
+
+                                        $editReason =
+                                            'Trip cannot be edited because riders are already allocated.';
+
+                                        $cancelReason =
+                                            'Trip cannot be cancelled because riders are already allocated.';
+
+                                    } elseif (
+                                        $now
+                                            ->greaterThanOrEqualTo(
+                                                $lockTime
+                                            )
+                                    ) {
+
+                                        $editReason =
+                                            'Trip cannot be edited within 4 hours of departure.';
+
+                                        $cancelReason =
+                                            'Trip cannot be cancelled within 4 hours of departure.';
+
+                                    } else {
+
+                                        $canEdit =
+                                            true;
+
+                                        $canCancel =
+                                            true;
+                                    }
+                                }
+
+
+                                /*
+                                |--------------------------------------------------------------------------
+                                | Seat Information
+                                |--------------------------------------------------------------------------
+                                */
+
+                                $seatsFilled =
+                                    $riders
+                                        ->where(
+                                            'booking_status',
+                                            'confirmed'
+                                        )
+                                        ->count();
+
+
+                                $seatsAvailable =
+                                    max(
+                                        0,
+                                        (int)
+                                        $trip->available_seats
+                                        -
+                                        $seatsFilled
+                                    );
+
+
+                                /*
+                                |--------------------------------------------------------------------------
+                                | Add Extra Data
+                                |--------------------------------------------------------------------------
+                                */
+
+                                $trip->permissions = [
+
+                                    'can_edit' =>
+                                        $canEdit,
+
+                                    'can_cancel' =>
+                                        $canCancel,
+
+                                    'edit_reason' =>
+                                        $editReason,
+
+                                    'cancel_reason' =>
+                                        $cancelReason,
+                                ];
+
+
+                                $trip->riders =
+                                    $riders;
+
+
+                                $trip->seats_filled =
+                                    $seatsFilled;
+
+
+                                $trip->seats_available =
+                                    $seatsAvailable;
+
+
+                                return $trip;
+                            }
+                        );
+                };
+
+
+            /*
+            |--------------------------------------------------------------------------
+            | Prepare All Groups
+            |--------------------------------------------------------------------------
+            */
+
+            $upcoming =
+                $prepareTrips(
+                    $upcoming
+                );
+
+            $completed =
+                $prepareTrips(
+                    $completed
+                );
+
+            $cancelled =
+                $prepareTrips(
+                    $cancelled
+                );
+
+
+            /*
+            |--------------------------------------------------------------------------
+            | Response
+            |--------------------------------------------------------------------------
+            */
+
+            return response()->json([
+
+                'status' =>
+                    true,
+
+                'message' =>
+                    'Driver trips fetched successfully.',
+
+                'data' => [
+
+                    'upcoming' => [
+
+                        'count' =>
+                            $upcoming->count(),
+
+                        'trips' =>
+                            $upcoming,
+                    ],
+
+                    'completed' => [
+
+                        'count' =>
+                            $completed->count(),
+
+                        'trips' =>
+                            $completed,
+                    ],
+
+                    'cancelled' => [
+
+                        'count' =>
+                            $cancelled->count(),
+
+                        'trips' =>
+                            $cancelled,
+                    ],
                 ],
 
-                'riders' =>
-                    $riders,
+            ], 200);
 
-                'seats_filled' =>
-                    $riders->count(),
 
-                'seats_available' =>
-                    max(
-                        0,
-                        $trip->available_seats
-                        - $riders->count()
-                    )
-            ]
-        ]);
+        } catch (\Throwable $e) {
+
+            \Log::error(
+                'Driver My Trips Error',
+                [
+                    'driver_id' =>
+                        $request
+                            ->user()
+                            ->id
+                        ?? null,
+
+                    'message' =>
+                        $e->getMessage(),
+
+                    'file' =>
+                        $e->getFile(),
+
+                    'line' =>
+                        $e->getLine(),
+                ]
+            );
+
+
+            return response()->json([
+
+                'status' =>
+                    false,
+
+                'message' =>
+                    'Unable to fetch driver trips.',
+
+            ], 500);
+        }
     }
+
+    // public function myTrip(Request $request)
+    // {
+    //     $user = $request->user();
+
+
+    //     if ($user->role !== 'driver') {
+
+    //         return response()->json([
+    //             'status' => false,
+    //             'message' => 'Driver access only.'
+    //         ], 403);
+    //     }
+
+
+    //     $date = $request->date
+    //         ?? now()->toDateString();
+
+
+    //     $trip = DB::table('trips')
+
+    //         ->where(
+    //             'driver_id',
+    //             $user->id
+    //         )
+
+    //         ->where(
+    //             'trip_date',
+    //             $date
+    //         )
+
+    //         ->whereIn(
+    //             'status',
+    //             [
+    //                 'scheduled',
+    //                 'active'
+    //             ]
+    //         )
+
+    //         ->orderBy(
+    //             'departure_time'
+    //         )
+
+    //         ->first();
+
+
+    //     if (!$trip) {
+
+    //         return response()->json([
+    //             'status' => true,
+    //             'message' => 'No trip found.',
+    //             'data' => null
+    //         ]);
+    //     }
+
+
+    //     $riders = DB::table(
+    //         'trip_riders as tr'
+    //     )
+
+    //         ->join(
+    //             'users as rider',
+    //             'rider.id',
+    //             '=',
+    //             'tr.rider_id'
+    //         )
+
+    //         ->leftJoin(
+    //             'rider_profiles as rp',
+    //             'rp.user_id',
+    //             '=',
+    //             'rider.id'
+    //         )
+
+    //         ->where(
+    //             'tr.trip_id',
+    //             $trip->id
+    //         )
+
+    //         ->where(
+    //             'tr.booking_status',
+    //             'confirmed'
+    //         )
+
+    //         ->orderBy(
+    //             'tr.stop_order'
+    //         )
+
+    //         ->select(
+    //             'tr.id as trip_rider_id',
+    //             'rider.id as rider_id',
+    //             'rider.full_name',
+    //             'rp.profile_photo',
+    //             'tr.pickup_address',
+    //             'tr.pickup_latitude',
+    //             'tr.pickup_longitude',
+    //             'tr.estimated_pickup_time',
+    //             'tr.stop_order',
+    //             'tr.ride_status'
+    //         )
+
+    //         ->get();
+
+
+    //     /*
+    //     |--------------------------------------------------------------------------
+    //     | Edit / Cancel Permission
+    //     |--------------------------------------------------------------------------
+    //     |
+    //     | Driver can edit or cancel only when:
+    //     |
+    //     | 1. Trip status = scheduled
+    //     | 2. Trip departure is more than 4 hours away
+    //     | 3. No active rider is allocated
+    //     |
+    //     */
+
+    //     $canEdit = false;
+    //     $canCancel = false;
+
+    //     $editReason = null;
+    //     $cancelReason = null;
+
+
+    //     if ($trip->status !== 'scheduled') {
+
+    //         $editReason =
+    //             'Only scheduled trips can be edited.';
+
+    //         $cancelReason =
+    //             'Only scheduled trips can be cancelled.';
+
+    //     } else {
+
+    //         $tripDateTime =
+    //             Carbon::createFromFormat(
+    //                 'Y-m-d H:i:s',
+    //                 $trip->trip_date
+    //                 . ' '
+    //                 . $trip->departure_time,
+    //                 config('app.timezone')
+    //             );
+
+
+    //         $now =
+    //             Carbon::now(
+    //                 config('app.timezone')
+    //             );
+
+
+    //         $lockTime =
+    //             $tripDateTime
+    //                 ->copy()
+    //                 ->subHours(4);
+
+
+    //         /*
+    //         * Check allocated riders.
+    //         */
+
+    //         $hasAllocatedRiders =
+    //             DB::table('trip_riders')
+
+    //             ->where(
+    //                 'trip_id',
+    //                 $trip->id
+    //             )
+
+    //             ->where(
+    //                 'booking_status',
+    //                 '!=',
+    //                 'cancelled'
+    //             )
+
+    //             ->whereIn(
+    //                 'allocation_status',
+    //                 [
+    //                     'allocated',
+    //                     'finalized',
+    //                 ]
+    //             )
+
+    //             ->exists();
+
+
+    //         if ($hasAllocatedRiders) {
+
+    //             $editReason =
+    //                 'Trip cannot be edited because riders are already allocated.';
+
+    //             $cancelReason =
+    //                 'Trip cannot be cancelled because riders are already allocated.';
+
+    //         } elseif (
+    //             $now->greaterThanOrEqualTo(
+    //                 $lockTime
+    //             )
+    //         ) {
+
+    //             $editReason =
+    //                 'Trip cannot be edited within 4 hours of departure.';
+
+    //             $cancelReason =
+    //                 'Trip cannot be cancelled within 4 hours of departure.';
+
+    //         } else {
+
+    //             $canEdit = true;
+    //             $canCancel = true;
+    //         }
+    //     }
+
+
+    //     return response()->json([
+    //         'status' => true,
+
+    //         'data' => [
+
+    //             'trip' => $trip,
+
+    //             /*
+    //             |--------------------------------------------------------------------------
+    //             | Mobile Permissions
+    //             |--------------------------------------------------------------------------
+    //             */
+
+    //             'permissions' => [
+
+    //                 'can_edit' =>
+    //                     $canEdit,
+
+    //                 'can_cancel' =>
+    //                     $canCancel,
+
+    //                 'edit_reason' =>
+    //                     $editReason,
+
+    //                 'cancel_reason' =>
+    //                     $cancelReason,
+    //             ],
+
+    //             'riders' =>
+    //                 $riders,
+
+    //             'seats_filled' =>
+    //                 $riders->count(),
+
+    //             'seats_available' =>
+    //                 max(
+    //                     0,
+    //                     $trip->available_seats
+    //                     - $riders->count()
+    //                 )
+    //         ]
+    //     ]);
+    // }
 
     // public function startTrip(Request $request)
     // {

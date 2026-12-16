@@ -1337,6 +1337,36 @@ class RiderAllocationService
 
                 ->whereNotNull(
                     'route_polyline'
+                )
+
+                /*
+                |--------------------------------------------------------------------------
+                | Exclude Drivers Blocked By Rider
+                |--------------------------------------------------------------------------
+                */
+
+                ->whereNotExists(
+                    function ($query) use ($request) {
+
+                        $query
+                            ->select(
+                                DB::raw(1)
+                            )
+
+                            ->from(
+                                'rider_blocked_drivers as rbd'
+                            )
+
+                            ->whereColumn(
+                                'rbd.driver_id',
+                                'trips.driver_id'
+                            )
+
+                            ->where(
+                                'rbd.rider_id',
+                                $request->rider_id
+                            );
+                    }
                 );
 
 
@@ -1771,6 +1801,38 @@ class RiderAllocationService
 
 
                     if (!$trip) {
+
+                        DB::rollBack();
+
+                        continue;
+                    }
+
+
+                    /*
+                    |--------------------------------------------------------------------------
+                    | Recheck Rider Blocked Driver
+                    |--------------------------------------------------------------------------
+                    */
+
+                    $driverBlocked =
+                        DB::table(
+                            'rider_blocked_drivers'
+                        )
+
+                        ->where(
+                            'rider_id',
+                            $request->rider_id
+                        )
+
+                        ->where(
+                            'driver_id',
+                            $trip->driver_id
+                        )
+
+                        ->exists();
+
+
+                    if ($driverBlocked) {
 
                         DB::rollBack();
 
