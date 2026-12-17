@@ -2826,9 +2826,12 @@ class DriverTripController extends Controller
             | Upcoming Trips
             |--------------------------------------------------------------------------
             |
-            | scheduled future trips
-            | OR
-            | currently active trips
+            | Active:
+            | - only today's active trip
+            |
+            | Scheduled:
+            | - future date
+            | - OR today with departure time >= current time
             |
             */
 
@@ -2849,14 +2852,34 @@ class DriverTripController extends Controller
                     ) {
 
                         /*
-                        | Active trip always show
+                        |--------------------------------------------------------------------------
+                        | Today's Active Trip
+                        |--------------------------------------------------------------------------
                         */
 
                         $query
-                            ->where(
-                                't.status',
-                                'active'
-                            )
+                            ->where(function ($activeQuery) use (
+                                $today
+                            ) {
+
+                                $activeQuery
+                                    ->where(
+                                        't.status',
+                                        'active'
+                                    )
+
+                                    ->whereDate(
+                                        't.trip_date',
+                                        $today
+                                    );
+                            })
+
+
+                            /*
+                            |--------------------------------------------------------------------------
+                            | Scheduled Upcoming Trips
+                            |--------------------------------------------------------------------------
+                            */
 
                             ->orWhere(function ($scheduledQuery) use (
                                 $today,
@@ -2875,7 +2898,7 @@ class DriverTripController extends Controller
                                     ) {
 
                                         /*
-                                        | Future date
+                                        | Future Date
                                         */
 
                                         $dateQuery
@@ -2885,8 +2908,9 @@ class DriverTripController extends Controller
                                                 $today
                                             )
 
+
                                             /*
-                                            | Today future time
+                                            | Today's Future Trip
                                             */
 
                                             ->orWhere(function ($todayQuery) use (
@@ -2921,6 +2945,8 @@ class DriverTripController extends Controller
                     )
 
                     ->get();
+
+            
 
 
             /*
