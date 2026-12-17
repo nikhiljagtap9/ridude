@@ -197,12 +197,12 @@ Route::middleware('auth:sanctum')
         );
 
         Route::post(
-        '/drivers/block',
+        '/driver/block',
         [RiderTripController::class, 'blockDriver']
         );
 
         Route::post(
-            '/drivers/unblock',
+            '/driver/unblock',
             [RiderTripController::class, 'unblockDriver']
         );
 
