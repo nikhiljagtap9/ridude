@@ -135,6 +135,11 @@ Route::middleware('auth:sanctum')
             '/subscription/subscribe',
             [DriverSubscriptionController::class, 'subscribe']
         );
+
+        Route::post(
+            '/rider/block',
+            [DriverTripController::class, 'blockRider']
+        );
 });
 
 

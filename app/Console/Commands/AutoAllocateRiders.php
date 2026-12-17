@@ -35,6 +35,11 @@ class AutoAllocateRiders extends Command
             ->toDateString();
 
 
+            // dd([
+            //     'timezone' => config('app.timezone'),
+            //     'now' => Carbon::now(config('app.timezone'))->format('Y-m-d H:i:s'),
+            // ]);
+
         /*
         |--------------------------------------------------------------------------
         | Get Only Today's Pending Rider Requests

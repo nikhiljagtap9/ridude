@@ -12,6 +12,7 @@ use Illuminate\Validation\ValidationException;
 use Illuminate\Support\Facades\Storage;
 use Throwable;
 use App\Http\Controllers\FirebaseNotificationController;
+use Illuminate\Support\Facades\Log;
 
 class DriverTripController extends Controller
 {
@@ -3749,11 +3750,17 @@ class DriverTripController extends Controller
     ) {
         try {
 
+            /*
+            |--------------------------------------------------------------------------
+            | Validation
+            |--------------------------------------------------------------------------
+            */
+
             $request->validate([
                 'trip_id' => [
                     'required',
                     'integer',
-                    'exists:trips,id'
+                    'exists:trips,id',
                 ],
             ]);
 
@@ -3767,7 +3774,36 @@ class DriverTripController extends Controller
 
             /*
             |--------------------------------------------------------------------------
-            | Get Scheduled Trip
+            | Driver Check
+            |--------------------------------------------------------------------------
+            */
+
+            if (
+                !$user
+                ||
+                $user->role !== 'driver'
+            ) {
+
+                return response()->json([
+                    'status' => false,
+                    'message' =>
+                        'Driver access only.',
+                ], 403);
+            }
+
+
+            /*
+            |--------------------------------------------------------------------------
+            | Start Transaction
+            |--------------------------------------------------------------------------
+            */
+
+            DB::beginTransaction();
+
+
+            /*
+            |--------------------------------------------------------------------------
+            | Get + Lock Scheduled Trip
             |--------------------------------------------------------------------------
             */
 
@@ -3789,63 +3825,20 @@ class DriverTripController extends Controller
                         'scheduled'
                     )
 
+                    ->lockForUpdate()
+
                     ->first();
 
 
             if (!$trip) {
 
+                DB::rollBack();
+
                 return response()->json([
                     'status' => false,
                     'message' =>
-                        'Scheduled trip not found.'
+                        'Scheduled trip not found.',
                 ], 404);
-            }
-
-
-            /*
-            |--------------------------------------------------------------------------
-            | Start Trip
-            |--------------------------------------------------------------------------
-            */
-
-            $updated =
-                DB::table('trips')
-
-                    ->where(
-                        'id',
-                        $tripId
-                    )
-
-                    ->where(
-                        'driver_id',
-                        $user->id
-                    )
-
-                    ->where(
-                        'status',
-                        'scheduled'
-                    )
-
-                    ->update([
-
-                        'status' =>
-                            'active',
-
-                        'started_at' =>
-                            now(),
-
-                        'updated_at' =>
-                            now(),
-                    ]);
-
-
-            if (!$updated) {
-
-                return response()->json([
-                    'status' => false,
-                    'message' =>
-                        'Unable to start trip.'
-                ], 422);
             }
 
 
@@ -3881,16 +3874,34 @@ class DriverTripController extends Controller
                         'waiting'
                     )
 
-                    ->orderBy(
-                        'stop_order'
-                    )
-
                     ->get();
 
 
             /*
             |--------------------------------------------------------------------------
-            | Starting Point
+            | Recalculate Rider Sequence Based On Road Distance
+            |--------------------------------------------------------------------------
+            |
+            | Driver Start
+            |      ↓
+            | Nearest Rider
+            |      ↓
+            | Nearest Remaining Rider
+            |      ↓
+            | Next Nearest Rider
+            |
+            */
+
+            $remainingRiders =
+                $riders->values();
+
+            $orderedRiders =
+                collect();
+
+
+            /*
+            |--------------------------------------------------------------------------
+            | Start Point
             |--------------------------------------------------------------------------
             */
 
@@ -3902,68 +3913,407 @@ class DriverTripController extends Controller
                 (float)
                 $trip->start_longitude;
 
-            $estimatedTime =
+
+            $sequence =
+                1;
+
+
+            /*
+            |--------------------------------------------------------------------------
+            | Find Rider Pickup Sequence
+            |--------------------------------------------------------------------------
+            */
+
+            while (
+                $remainingRiders->isNotEmpty()
+            ) {
+
+                $nearestIndex =
+                    null;
+
+                $nearestDistance =
+                    null;
+
+                $nearestDuration =
+                    null;
+
+
+                /*
+                |--------------------------------------------------------------------------
+                | Find Nearest Rider From Current Point
+                |--------------------------------------------------------------------------
+                */
+
+                foreach (
+                    $remainingRiders
+                    as $index => $rider
+                ) {
+
+                    if (
+                        $rider->pickup_latitude === null
+                        ||
+                        $rider->pickup_longitude === null
+                    ) {
+
+                        continue;
+                    }
+
+
+                    /*
+                    |--------------------------------------------------------------------------
+                    | Google Route
+                    |--------------------------------------------------------------------------
+                    */
+
+                    $route =
+                        $routeService->calculate(
+
+                            $currentLat,
+
+                            $currentLng,
+
+                            (float)
+                            $rider->pickup_latitude,
+
+                            (float)
+                            $rider->pickup_longitude
+                        );
+
+
+                    if (
+                        empty($route['status'])
+                    ) {
+
+                        Log::warning(
+                            'Unable to calculate rider sequence distance.',
+                            [
+                                'trip_id' =>
+                                    $tripId,
+
+                                'trip_rider_id' =>
+                                    $rider->id,
+
+                                'message' =>
+                                    $route['message']
+                                    ?? null,
+                            ]
+                        );
+
+                        continue;
+                    }
+
+
+                    /*
+                    |--------------------------------------------------------------------------
+                    | Distance
+                    |--------------------------------------------------------------------------
+                    */
+
+                    $distance =
+                        (float) (
+                            $route[
+                                'distance_miles'
+                            ]
+                            ?? PHP_FLOAT_MAX
+                        );
+
+
+                    /*
+                    |--------------------------------------------------------------------------
+                    | Duration
+                    |--------------------------------------------------------------------------
+                    */
+
+                    $duration =
+                        (int) (
+                            $route[
+                                'duration_minutes'
+                            ]
+                            ?? 0
+                        );
+
+
+                    /*
+                    |--------------------------------------------------------------------------
+                    | Select Nearest Rider
+                    |--------------------------------------------------------------------------
+                    */
+
+                    if (
+                        $nearestDistance === null
+                        ||
+                        $distance < $nearestDistance
+                    ) {
+
+                        $nearestDistance =
+                            $distance;
+
+                        $nearestDuration =
+                            $duration;
+
+                        $nearestIndex =
+                            $index;
+                    }
+                }
+
+
+                /*
+                |--------------------------------------------------------------------------
+                | Unable To Find Valid Rider
+                |--------------------------------------------------------------------------
+                */
+
+                if (
+                    $nearestIndex === null
+                ) {
+
+                    break;
+                }
+
+
+                $nearestRider =
+                    $remainingRiders[
+                        $nearestIndex
+                    ];
+
+
+                /*
+                |--------------------------------------------------------------------------
+                | Validate Duration
+                |--------------------------------------------------------------------------
+                */
+
+                if (
+                    $nearestDuration === null
+                    ||
+                    $nearestDuration <= 0
+                ) {
+
+                    DB::rollBack();
+
+
+                    return response()->json([
+                        'status' => false,
+
+                        'message' =>
+                            'Unable to calculate rider pickup duration.',
+
+                        'trip_rider_id' =>
+                            $nearestRider->id,
+
+                    ], 422);
+                }
+
+
+                /*
+                |--------------------------------------------------------------------------
+                | Save Sequence
+                |--------------------------------------------------------------------------
+                */
+
+                DB::table(
+                    'trip_riders'
+                )
+
+                ->where(
+                    'id',
+                    $nearestRider->id
+                )
+
+                ->update([
+
+                    'stop_order' =>
+                        $sequence,
+
+                    'updated_at' =>
+                        now(),
+                ]);
+
+
+                /*
+                |--------------------------------------------------------------------------
+                | Store Route Result Temporarily
+                |--------------------------------------------------------------------------
+                |
+                | We reuse these values for ETA.
+                |
+                | No second Google API request required.
+                |
+                */
+
+                $nearestRider->stop_order =
+                    $sequence;
+
+                $nearestRider->sequence_distance_miles =
+                    round(
+                        $nearestDistance,
+                        2
+                    );
+
+                $nearestRider->sequence_duration_minutes =
+                    $nearestDuration;
+
+
+                /*
+                |--------------------------------------------------------------------------
+                | Add Rider In Final Order
+                |--------------------------------------------------------------------------
+                */
+
+                $orderedRiders
+                    ->push(
+                        $nearestRider
+                    );
+
+
+                /*
+                |--------------------------------------------------------------------------
+                | Next Search Starts From This Rider
+                |--------------------------------------------------------------------------
+                */
+
+                $currentLat =
+                    (float)
+                    $nearestRider
+                        ->pickup_latitude;
+
+                $currentLng =
+                    (float)
+                    $nearestRider
+                        ->pickup_longitude;
+
+
+                /*
+                |--------------------------------------------------------------------------
+                | Remove Selected Rider From Remaining List
+                |--------------------------------------------------------------------------
+                */
+
+                $remainingRiders
+                    ->forget(
+                        $nearestIndex
+                    );
+
+
+                $remainingRiders =
+                    $remainingRiders
+                        ->values();
+
+
+                $sequence++;
+            }
+
+
+            /*
+            |--------------------------------------------------------------------------
+            | Make Sure Every Rider Got Sequence
+            |--------------------------------------------------------------------------
+            */
+
+            if (
+                $orderedRiders->count()
+                !==
+                $riders->count()
+            ) {
+
+                DB::rollBack();
+
+
+                return response()->json([
+                    'status' => false,
+
+                    'message' =>
+                        'Unable to calculate pickup sequence for all riders.',
+
+                ], 422);
+            }
+
+
+            /*
+            |--------------------------------------------------------------------------
+            | Start Trip
+            |--------------------------------------------------------------------------
+            */
+
+            $startedAt =
                 Carbon::now(
                     config('app.timezone')
                 );
 
 
+            $updated =
+                DB::table('trips')
+
+                    ->where(
+                        'id',
+                        $tripId
+                    )
+
+                    ->where(
+                        'driver_id',
+                        $user->id
+                    )
+
+                    ->where(
+                        'status',
+                        'scheduled'
+                    )
+
+                    ->update([
+
+                        'status' =>
+                            'active',
+
+                        'started_at' =>
+                            $startedAt,
+
+                        'updated_at' =>
+                            now(),
+                    ]);
+
+
+            if (!$updated) {
+
+                DB::rollBack();
+
+
+                return response()->json([
+                    'status' => false,
+
+                    'message' =>
+                        'Unable to start trip.',
+
+                ], 422);
+            }
+
+
             /*
             |--------------------------------------------------------------------------
-            | Calculate Estimated Pickup Time
+            | Calculate Estimated Pickup Times
             |--------------------------------------------------------------------------
+            |
+            | IMPORTANT:
+            |
+            | No Google Route API call here.
+            |
+            | sequence_duration_minutes calculated earlier
+            | is reused.
+            |
             */
 
-            foreach ($riders as $rider) {
-
-                if (
-                    empty($rider->pickup_latitude)
-                    ||
-                    empty($rider->pickup_longitude)
-                ) {
-                    continue;
-                }
+            $estimatedTime =
+                $startedAt->copy();
 
 
-                $route =
-                    $routeService->calculate(
-                        $currentLat,
-                        $currentLng,
-                        (float)
-                        $rider->pickup_latitude,
-                        (float)
-                        $rider->pickup_longitude
-                    );
-
-
-                if (
-                    !$route['status']
-                ) {
-
-                    \Log::warning(
-                        'Unable to calculate rider pickup ETA.',
-                        [
-                            'trip_id' =>
-                                $tripId,
-
-                            'trip_rider_id' =>
-                                $rider->id,
-
-                            'message' =>
-                                $route['message']
-                                ?? null,
-                        ]
-                    );
-
-                    continue;
-                }
-
+            foreach (
+                $orderedRiders
+                as $rider
+            ) {
 
                 $durationMinutes =
                     (int) (
-                        $route[
-                            'duration_minutes'
-                        ]
+                        $rider
+                            ->sequence_duration_minutes
                         ?? 0
                     );
 
@@ -3971,13 +4321,26 @@ class DriverTripController extends Controller
                 if (
                     $durationMinutes <= 0
                 ) {
-                    continue;
+
+                    DB::rollBack();
+
+
+                    return response()->json([
+                        'status' => false,
+
+                        'message' =>
+                            'Invalid rider pickup duration.',
+
+                        'trip_rider_id' =>
+                            $rider->id,
+
+                    ], 422);
                 }
 
 
                 /*
                 |--------------------------------------------------------------------------
-                | Estimated Arrival
+                | Add Duration To ETA
                 |--------------------------------------------------------------------------
                 */
 
@@ -3988,6 +4351,12 @@ class DriverTripController extends Controller
                             $durationMinutes
                         );
 
+
+                /*
+                |--------------------------------------------------------------------------
+                | Update Estimated Pickup Time
+                |--------------------------------------------------------------------------
+                */
 
                 DB::table(
                     'trip_riders'
@@ -4012,35 +4381,26 @@ class DriverTripController extends Controller
                     'updated_at' =>
                         now(),
                 ]);
-
-
-                /*
-                |--------------------------------------------------------------------------
-                | Next Rider Starts From Previous Pickup Point
-                |--------------------------------------------------------------------------
-                */
-
-                $currentLat =
-                    (float)
-                    $rider->pickup_latitude;
-
-                $currentLng =
-                    (float)
-                    $rider->pickup_longitude;
             }
+
 
             /*
             |--------------------------------------------------------------------------
-            | Send Trip Started Notification To All Riders
+            | Get Rider Data For Response
             |--------------------------------------------------------------------------
+            |
+            | Return only required rider details.
+            |
             */
 
-            $notificationRiders =
-                DB::table('trip_riders as tr')
+            $tripRiders =
+                DB::table(
+                    'trip_riders as tr'
+                )
 
                     ->join(
-                        'users as u',
-                        'u.id',
+                        'users as rider',
+                        'rider.id',
                         '=',
                         'tr.rider_id'
                     )
@@ -4063,122 +4423,320 @@ class DriverTripController extends Controller
                         ]
                     )
 
-                    ->where(
-                        'tr.ride_status',
-                        'waiting'
-                    )
-
-                    ->whereNotNull(
-                        'u.fcm_token'
+                    ->orderBy(
+                        'tr.stop_order',
+                        'asc'
                     )
 
                     ->select(
-                        'u.id as rider_id',
-                        'u.fcm_token',
-                        'u.device_type'
+
+                        /*
+                        |--------------------------------------------------------------------------
+                        | Sequence
+                        |--------------------------------------------------------------------------
+                        */
+
+                        'tr.stop_order as sequence',
+
+                        /*
+                        |--------------------------------------------------------------------------
+                        | IDs
+                        |--------------------------------------------------------------------------
+                        */
+
+                        'tr.id as trip_rider_id',
+
+                        'tr.rider_id',
+
+                        /*
+                        |--------------------------------------------------------------------------
+                        | Rider
+                        |--------------------------------------------------------------------------
+                        */
+
+                        'rider.full_name as rider_name',
+
+                        'rider.email as rider_email',
+
+                        /*
+                        |--------------------------------------------------------------------------
+                        | Fare
+                        |--------------------------------------------------------------------------
+                        */
+
+                        'tr.fare_amount'
                     )
 
                     ->get();
 
 
-            $firebase =
-                new FirebaseNotificationController();
+            /*
+            |--------------------------------------------------------------------------
+            | Commit
+            |--------------------------------------------------------------------------
+            */
 
+            DB::commit();
 
-            foreach (
-                $notificationRiders
-                as $notificationRider
-            ) {
-
-                try {
-
-                    $result =
-                        $firebase
-                            ->sendSingleNotification(
-                                'Trip Started',
-                                'Your driver has started the trip.',
-                                '',
-                                $notificationRider->device_type
-                                    ?? 'android',
-                                'trip_detail',
-                                (string) $tripId,
-                                $notificationRider->fcm_token
-                            );
-
-
-                    if ($result === true) {
-
-                        \Log::info(
-                            'Trip started notification sent.',
-                            [
-                                'trip_id' =>
-                                    $tripId,
-
-                                'rider_id' =>
-                                    $notificationRider
-                                        ->rider_id,
-                            ]
-                        );
-
-                    } else {
-
-                        \Log::warning(
-                            'Trip started notification failed.',
-                            [
-                                'trip_id' =>
-                                    $tripId,
-
-                                'rider_id' =>
-                                    $notificationRider
-                                        ->rider_id,
-
-                                'result' =>
-                                    $result,
-                            ]
-                        );
-                    }
-
-
-                } catch (\Throwable $e) {
-
-                    \Log::error(
-                        'Trip started rider notification error.',
-                        [
-                            'trip_id' =>
-                                $tripId,
-
-                            'rider_id' =>
-                                $notificationRider
-                                    ->rider_id,
-
-                            'message' =>
-                                $e->getMessage(),
-                        ]
-                    );
-                }
-            }
 
             /*
             |--------------------------------------------------------------------------
-            | Success
+            | Send Trip Started Notification
             |--------------------------------------------------------------------------
+            |
+            | Notification after commit.
+            |
+            | Firebase error does not rollback trip.
+            |
+            */
+
+            try {
+
+                $notificationRiders =
+                    DB::table(
+                        'trip_riders as tr'
+                    )
+
+                        ->join(
+                            'users as u',
+                            'u.id',
+                            '=',
+                            'tr.rider_id'
+                        )
+
+                        ->where(
+                            'tr.trip_id',
+                            $tripId
+                        )
+
+                        ->where(
+                            'tr.booking_status',
+                            'confirmed'
+                        )
+
+                        ->whereIn(
+                            'tr.allocation_status',
+                            [
+                                'allocated',
+                                'finalized',
+                            ]
+                        )
+
+                        ->where(
+                            'tr.ride_status',
+                            'waiting'
+                        )
+
+                        ->whereNotNull(
+                            'u.fcm_token'
+                        )
+
+                        ->select(
+                            'u.id as rider_id',
+                            'u.fcm_token',
+                            'u.device_type'
+                        )
+
+                        ->get();
+
+
+                $firebase =
+                    new FirebaseNotificationController();
+
+
+                foreach (
+                    $notificationRiders
+                    as $notificationRider
+                ) {
+
+                    try {
+
+                        $result =
+                            $firebase
+                                ->sendSingleNotification(
+
+                                    'Trip Started',
+
+                                    'Your driver has started the trip.',
+
+                                    '',
+
+                                    $notificationRider
+                                        ->device_type
+                                        ?? 'android',
+
+                                    'trip_detail',
+
+                                    (string)
+                                    $tripId,
+
+                                    $notificationRider
+                                        ->fcm_token
+                                );
+
+
+                        if (
+                            $result !== true
+                        ) {
+
+                            Log::warning(
+                                'Trip started notification failed.',
+                                [
+                                    'trip_id' =>
+                                        $tripId,
+
+                                    'rider_id' =>
+                                        $notificationRider
+                                            ->rider_id,
+
+                                    'result' =>
+                                        $result,
+                                ]
+                            );
+                        }
+
+
+                    } catch (\Throwable $e) {
+
+                        Log::error(
+                            'Trip started rider notification error.',
+                            [
+                                'trip_id' =>
+                                    $tripId,
+
+                                'rider_id' =>
+                                    $notificationRider
+                                        ->rider_id
+                                    ?? null,
+
+                                'message' =>
+                                    $e->getMessage(),
+                            ]
+                        );
+                    }
+                }
+
+
+            } catch (\Throwable $e) {
+
+                Log::error(
+                    'Trip started notification process failed.',
+                    [
+                        'trip_id' =>
+                            $tripId,
+
+                        'message' =>
+                            $e->getMessage(),
+                    ]
+                );
+            }
+
+
+            /*
+            |--------------------------------------------------------------------------
+            | Success Response
+            |--------------------------------------------------------------------------
+            |
+            | SAME response structure requested.
+            |
             */
 
             return response()->json([
 
-                'status' => true,
+                'status' =>
+                    true,
 
                 'message' =>
                     'Trip started successfully.',
 
+                'data' => [
+
+                    /*
+                    |--------------------------------------------------------------------------
+                    | Trip
+                    |--------------------------------------------------------------------------
+                    */
+
+                    'trip' => [
+
+                        'trip_id' =>
+                            (int)
+                            $tripId,
+
+                        'trip_date' =>
+                            $trip->trip_date,
+
+                        'direction' =>
+                            $trip->direction,
+
+                        'start_time' =>
+                            $trip->departure_time,
+
+                        'status' =>
+                            'active',
+                    ],
+
+
+                    /*
+                    |--------------------------------------------------------------------------
+                    | Riders
+                    |--------------------------------------------------------------------------
+                    */
+
+                    'riders' =>
+                        $tripRiders,
+                ],
+
             ], 200);
+
+
+        } catch (
+            \Illuminate\Validation\ValidationException $e
+        ) {
+
+            if (
+                DB::transactionLevel() > 0
+            ) {
+
+                DB::rollBack();
+            }
+
+
+            return response()->json([
+
+                'status' =>
+                    false,
+
+                'message' =>
+                    'Validation failed.',
+
+                'errors' =>
+                    $e->errors(),
+
+            ], 422);
 
 
         } catch (\Throwable $e) {
 
-            \Log::error(
+            if (
+                DB::transactionLevel() > 0
+            ) {
+
+                DB::rollBack();
+            }
+
+
+            Log::error(
                 'Start trip failed.',
                 [
+                    'trip_id' =>
+                        $tripId
+                        ?? null,
+
+                    'driver_id' =>
+                        $user->id
+                        ?? null,
+
                     'message' =>
                         $e->getMessage(),
 
@@ -4192,9 +4750,19 @@ class DriverTripController extends Controller
 
 
             return response()->json([
-                'status' => false,
+
+                'status' =>
+                    false,
+
                 'message' =>
                     'Unable to start trip.',
+
+                /*
+                * Testing time par uncomment kar sakte ho:
+                *
+                * 'error' => $e->getMessage(),
+                */
+
             ], 500);
         }
     }
@@ -6342,6 +6910,228 @@ class DriverTripController extends Controller
 
                 'error' =>
                     $e->getMessage(),
+
+            ], 500);
+        }
+    }
+
+
+    // block rider
+    public function blockRider(Request $request)
+    {
+        try {
+
+            $user =
+                $request->user();
+
+
+            /*
+            |--------------------------------------------------------------------------
+            | Driver Check
+            |--------------------------------------------------------------------------
+            */
+
+            if (
+                !$user
+                ||
+                $user->role !== 'driver'
+            ) {
+
+                return response()->json([
+                    'status' => false,
+                    'message' =>
+                        'Driver access only.',
+                ], 403);
+            }
+
+
+            /*
+            |--------------------------------------------------------------------------
+            | Validation
+            |--------------------------------------------------------------------------
+            */
+
+            $request->validate([
+
+                'rider_id' => [
+                    'required',
+                    'integer',
+                    'exists:users,id',
+                ],
+
+                'reason' => [
+                    'nullable',
+                    'string',
+                    'max:500',
+                ],
+            ]);
+
+
+            /*
+            |--------------------------------------------------------------------------
+            | Rider Check
+            |--------------------------------------------------------------------------
+            */
+
+            $rider =
+                DB::table('users')
+
+                    ->where(
+                        'id',
+                        $request->rider_id
+                    )
+
+                    ->where(
+                        'role',
+                        'rider'
+                    )
+
+                    ->first();
+
+
+            if (!$rider) {
+
+                return response()->json([
+                    'status' => false,
+                    'message' =>
+                        'Rider not found.',
+                ], 404);
+            }
+
+
+            /*
+            |--------------------------------------------------------------------------
+            | Already Blocked
+            |--------------------------------------------------------------------------
+            */
+
+            $alreadyBlocked =
+                DB::table(
+                    'driver_blocked_riders'
+                )
+
+                ->where(
+                    'driver_id',
+                    $user->id
+                )
+
+                ->where(
+                    'rider_id',
+                    $rider->id
+                )
+
+                ->exists();
+
+
+            if ($alreadyBlocked) {
+
+                return response()->json([
+                    'status' => false,
+                    'message' =>
+                        'Rider is already blocked.',
+                ], 422);
+            }
+
+
+            /*
+            |--------------------------------------------------------------------------
+            | Block Rider
+            |--------------------------------------------------------------------------
+            */
+
+            $blockId =
+                DB::table(
+                    'driver_blocked_riders'
+                )
+
+                ->insertGetId([
+
+                    'driver_id' =>
+                        $user->id,
+
+                    'rider_id' =>
+                        $rider->id,
+
+                    'reason' =>
+                        $request->reason,
+
+                    'created_at' =>
+                        now(),
+
+                    'updated_at' =>
+                        now(),
+                ]);
+
+
+            return response()->json([
+
+                'status' =>
+                    true,
+
+                'message' =>
+                    'Rider blocked successfully.',
+
+                'data' => [
+
+                    'block_id' =>
+                        $blockId,
+
+                    'rider_id' =>
+                        (int) $rider->id,
+
+                    'reason' =>
+                        $request->reason,
+                ],
+
+            ], 200);
+
+
+        } catch (
+            \Illuminate\Validation\ValidationException $e
+        ) {
+
+            return response()->json([
+
+                'status' =>
+                    false,
+
+                'message' =>
+                    'Validation failed.',
+
+                'errors' =>
+                    $e->errors(),
+
+            ], 422);
+
+
+        } catch (\Throwable $e) {
+
+            \Log::error(
+                'Block Rider Error',
+                [
+                    'driver_id' =>
+                        $request
+                            ->user()
+                            ->id
+                        ?? null,
+
+                    'rider_id' =>
+                        $request->rider_id
+                        ?? null,
+
+                    'message' =>
+                        $e->getMessage(),
+                ]
+            );
+
+
+            return response()->json([
+
+                'status' =>
+                    false,
+
+                'message' =>
+                    'Unable to block rider.',
 
             ], 500);
         }
