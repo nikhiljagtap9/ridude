@@ -3604,145 +3604,298 @@ class DriverTripController extends Controller
     //     ]);
     // }
 
-    // public function startTrip(Request $request)
-    // {
-    //     $request->validate([
-    //         'trip_id' => [
-    //             'required',
-    //             'integer',
-    //             'exists:trips,id'
-    //         ],
-    //     ]);
 
-    //     $user = $request->user();
-
-    //     $tripId = (int) $request->trip_id;
-
-
-    //     $updated = DB::table('trips')
-
-    //         ->where(
-    //             'id',
-    //             $tripId
-    //         )
-
-    //         ->where(
-    //             'driver_id',
-    //             $user->id
-    //         )
-
-    //         ->where(
-    //             'status',
-    //             'scheduled'
-    //         )
-
-    //         ->update([
-
-    //             'status' =>
-    //                 'active',
-
-    //             'started_at' =>
-    //                 now(),
-
-    //             'updated_at' =>
-    //                 now(),
-    //         ]);
-
-
-    //     if (!$updated) {
-
-    //         return response()->json([
-    //             'status' => false,
-    //             'message' =>
-    //                 'Unable to start trip.'
-    //         ], 422);
-    //     }
-
-
-    //     /*
-    //     |--------------------------------------------------------------------------
-    //     | Notify All Riders - Trip Started
-    //     |--------------------------------------------------------------------------
-    //     */
-
-    //     $riders =
-    //         DB::table('trip_riders as tr')
-    //             ->join(
-    //                 'users as u',
-    //                 'u.id',
-    //                 '=',
-    //                 'tr.rider_id'
-    //             )
-    //             ->where(
-    //                 'tr.trip_id',
-    //                 $tripId
-    //             )
-    //             ->where(
-    //                 'tr.booking_status',
-    //                 'confirmed'
-    //             )
-    //             ->whereIn(
-    //                 'tr.allocation_status',
-    //                 [
-    //                     'allocated',
-    //                     'finalized',
-    //                 ]
-    //             )
-    //             ->select(
-    //                 'u.id',
-    //                 'u.fcm_token',
-    //                 'u.device_type'
-    //             )
-    //             ->get();
-
-
-    //     $fcmnoti =
-    //         new FirebaseNotificationController();
-
-
-    //     foreach ($riders as $rider) {
-
-    //         if (empty($rider->fcm_token)) {
-    //             continue;
-    //         }
-
-    //         try {
-
-    //             $fcmnoti->sendSingleNotification(
-    //                 'Trip Started',
-    //                 'Your driver has started the trip.',
-    //                 '',
-    //                 $rider->device_type ?? 'android',
-    //                 'trip_detail',
-    //                 (string) $tripId,
-    //                 $rider->fcm_token
-    //             );
-
-    //         } catch (\Throwable $e) {
-
-    //             \Log::error(
-    //                 'Trip start notification failed.',
-    //                 [
-    //                     'trip_id' =>
-    //                         $tripId,
-
-    //                     'rider_id' =>
-    //                         $rider->id,
-
-    //                     'message' =>
-    //                         $e->getMessage(),
-    //                 ]
-    //             );
-    //         }
-    //     }
-
-
-    //     return response()->json([
-    //         'status' => true,
-    //         'message' =>
-    //             'Trip started successfully.'
-    //     ]);
-    // }
+    /*
+    |--------------------------------------------------------------------------
+    | Start Driver Trip - Complete Flow
+    |--------------------------------------------------------------------------
+    |
+    | This function starts a scheduled driver trip and prepares the complete
+    | rider pickup sequence before the trip becomes active.
+    |
+    | Main Flow:
+    |
+    | 1. Validate Trip
+    |    ----------------------------------------------------------------------
+    |    Request must contain:
+    |
+    |    trip_id
+    |
+    |    The trip must exist in the trips table.
+    |
+    |
+    | 2. Driver Validation
+    |    ----------------------------------------------------------------------
+    |    Only a logged-in user with:
+    |
+    |    role = driver
+    |
+    |    can start the trip.
+    |
+    |
+    | 3. Start Database Transaction
+    |    ----------------------------------------------------------------------
+    |    All important database changes are executed inside a transaction.
+    |
+    |    This prevents situations where:
+    |
+    |    - trip becomes active
+    |    - but rider sequence / ETA calculation fails
+    |
+    |    If any database or route calculation fails before commit,
+    |    all changes are rolled back.
+    |
+    |
+    | 4. Lock Scheduled Trip
+    |    ----------------------------------------------------------------------
+    |    The system finds the trip using:
+    |
+    |    trip_id
+    |    driver_id = logged-in driver
+    |    status = scheduled
+    |
+    |    lockForUpdate() is used so that the same trip cannot be started
+    |    simultaneously by multiple requests.
+    |
+    |
+    | 5. Get Waiting Riders
+    |    ----------------------------------------------------------------------
+    |    Only riders satisfying all these conditions are considered:
+    |
+    |    trip_id = current trip
+    |    booking_status = confirmed
+    |    allocation_status = allocated OR finalized
+    |    ride_status = waiting
+    |
+    |
+    | 6. Recalculate Pickup Sequence By Road Distance
+    |    ----------------------------------------------------------------------
+    |    The existing stop_order is NOT blindly trusted.
+    |
+    |    The sequence is recalculated when the trip starts using actual
+    |    road-route distance returned by DriverRouteService.
+    |
+    |    The algorithm works like this:
+    |
+    |    Driver Start Location
+    |            ↓
+    |    Find nearest rider pickup
+    |            ↓
+    |    Set stop_order = 1
+    |            ↓
+    |    From Rider 1 pickup, find nearest remaining rider
+    |            ↓
+    |    Set stop_order = 2
+    |            ↓
+    |    Continue until all riders receive a sequence
+    |
+    |    Example:
+    |
+    |    Driver → Rider B = 1.2 miles
+    |    Driver → Rider A = 3.0 miles
+    |    Driver → Rider C = 4.5 miles
+    |
+    |    Rider B becomes sequence 1.
+    |
+    |    Then distance is recalculated from Rider B:
+    |
+    |    Rider B → Rider C = 1.0 mile
+    |    Rider B → Rider A = 2.8 miles
+    |
+    |    Rider C becomes sequence 2.
+    |    Rider A becomes sequence 3.
+    |
+    |    Final pickup order:
+    |
+    |    Driver
+    |      ↓
+    |    Rider B
+    |      ↓
+    |    Rider C
+    |      ↓
+    |    Rider A
+    |
+    |
+    | 7. Route API Optimization
+    |    ----------------------------------------------------------------------
+    |    While calculating the nearest rider, the route service already returns:
+    |
+    |    distance_miles
+    |    duration_minutes
+    |
+    |    These values are temporarily stored with the ordered rider.
+    |
+    |    The same duration is later reused for ETA calculation.
+    |
+    |    This avoids calling Google Routes API a second time for the exact
+    |    same route leg.
+    |
+    |    Example with 3 riders:
+    |
+    |    First selection  : 3 route checks
+    |    Second selection : 2 route checks
+    |    Third selection  : 1 route check
+    |
+    |    Total = 6 route API calls
+    |
+    |    Without reuse, ETA calculation would require another 3 calls.
+    |
+    |
+    | 8. Save stop_order
+    |    ----------------------------------------------------------------------
+    |    Each selected rider receives:
+    |
+    |    stop_order = 1, 2, 3, ...
+    |
+    |    This becomes the final pickup sequence for the trip.
+    |
+    |
+    | 9. Validate Sequence
+    |    ----------------------------------------------------------------------
+    |    Every waiting rider must receive a valid sequence.
+    |
+    |    If:
+    |
+    |    ordered rider count != original rider count
+    |
+    |    the trip is not started and the transaction is rolled back.
+    |
+    |
+    | 10. Start Trip
+    |     ---------------------------------------------------------------------
+    |     After sequence calculation succeeds:
+    |
+    |     trips.status = active
+    |     trips.started_at = current application time
+    |
+    |
+    | 11. Calculate Rider Estimated Pickup Time
+    |     ---------------------------------------------------------------------
+    |     ETA starts from trip started_at.
+    |
+    |     The previously calculated duration for each route leg is reused.
+    |
+    |     Example:
+    |
+    |     Trip starts at 10:00
+    |
+    |     Driver → Rider 1 = 10 minutes
+    |     Rider 1 ETA = 10:10
+    |
+    |     Rider 1 → Rider 2 = 8 minutes
+    |     Rider 2 ETA = 10:18
+    |
+    |     Rider 2 → Rider 3 = 6 minutes
+    |     Rider 3 ETA = 10:24
+    |
+    |     Each rider's:
+    |
+    |     estimated_pickup_time
+    |
+    |     is saved in trip_riders.
+    |
+    |     arrival_notification_sent is also reset to false so the arrival
+    |     notification cron can later send the 10-minute warning.
+    |
+    |
+    | 12. Prepare Rider Response
+    |     ---------------------------------------------------------------------
+    |     Riders are fetched again ordered by:
+    |
+    |     stop_order ASC
+    |
+    |     Response contains:
+    |
+    |     sequence
+    |     trip_rider_id
+    |     rider_id
+    |     rider_name
+    |     rider_email
+    |     fare_amount
+    |
+    |
+    | 13. Commit Transaction
+    |     ---------------------------------------------------------------------
+    |     Only after:
+    |
+    |     - sequence calculation
+    |     - stop_order update
+    |     - trip activation
+    |     - ETA calculation
+    |
+    |     succeed, the transaction is committed.
+    |
+    |
+    | 14. Send Firebase Notification
+    |     ---------------------------------------------------------------------
+    |     After commit, every waiting rider with an FCM token receives:
+    |
+    |     Title:
+    |     Trip Started
+    |
+    |     Message:
+    |     Your driver has started the trip.
+    |
+    |     Firebase notification is deliberately sent AFTER DB commit.
+    |
+    |     Therefore Firebase failure will NOT rollback or cancel the trip.
+    |
+    |
+    | 15. Final API Response
+    |     ---------------------------------------------------------------------
+    |     Response format remains simple:
+    |
+    |     {
+    |         status,
+    |         message,
+    |         data: {
+    |             trip: {
+    |                 trip_id,
+    |                 trip_date,
+    |                 direction,
+    |                 start_time,
+    |                 status
+    |             },
+    |             riders: [...]
+    |         }
+    |     }
+    |
+    |
+    | Final Flow
+    | -------------------------------------------------------------------------
+    |
+    | Driver clicks Start Trip
+    |          ↓
+    | Validate driver + trip
+    |          ↓
+    | Lock scheduled trip
+    |          ↓
+    | Get allocated waiting riders
+    |          ↓
+    | Calculate nearest rider from driver start
+    |          ↓
+    | Assign sequence 1
+    |          ↓
+    | Calculate nearest remaining rider
+    |          ↓
+    | Assign sequence 2, 3, ...
+    |          ↓
+    | Store stop_order
+    |          ↓
+    | Mark trip active
+    |          ↓
+    | Calculate estimated pickup time using stored route duration
+    |          ↓
+    | Save rider ETA
+    |          ↓
+    | Commit transaction
+    |          ↓
+    | Send "Trip Started" push notifications
+    |          ↓
+    | Return trip + riders ordered by pickup sequence
+    |
+    |--------------------------------------------------------------------------
+    */
 
     public function startTrip(
     Request $request,
