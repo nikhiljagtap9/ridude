@@ -35,10 +35,10 @@ class AutoAllocateRiders extends Command
             ->toDateString();
 
 
-            // dd([
-            //     'timezone' => config('app.timezone'),
-            //     'now' => Carbon::now(config('app.timezone'))->format('Y-m-d H:i:s'),
-            // ]);
+            dd([
+                'timezone' => config('app.timezone'),
+                'now' => Carbon::now(config('app.timezone'))->format('Y-m-d H:i:s'),
+            ]);
 
         /*
         |--------------------------------------------------------------------------

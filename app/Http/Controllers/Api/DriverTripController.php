@@ -4058,6 +4058,24 @@ class DriverTripController extends Controller
 
             /*
             |--------------------------------------------------------------------------
+            | Check At Least One Rider Is Allocated
+            |--------------------------------------------------------------------------
+            */
+
+            if ($riders->isEmpty()) {
+
+                DB::rollBack();
+
+                return response()->json([
+                    'status' => false,
+                    'message' =>
+                        'Trip cannot be started because no riders are allocated.',
+                ], 422);
+            }        
+
+
+            /*
+            |--------------------------------------------------------------------------
             | Recalculate Rider Sequence Based On Road Distance
             |--------------------------------------------------------------------------
             |
