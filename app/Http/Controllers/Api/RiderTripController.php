@@ -1932,6 +1932,20 @@ class RiderTripController extends Controller
 
                 'dp.profile_photo as driver_photo',
 
+                DB::raw("
+                    CASE
+                        WHEN t.driver_id IS NOT NULL
+                        AND EXISTS (
+                            SELECT 1
+                            FROM rider_blocked_drivers rbd
+                            WHERE rbd.rider_id = tr.rider_id
+                            AND rbd.driver_id = t.driver_id
+                        )
+                        THEN 1
+                        ELSE 0
+                    END AS driver_blocked
+                "),
+
                 'tr.created_at'
             );
 
