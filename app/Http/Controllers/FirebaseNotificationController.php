@@ -311,8 +311,8 @@ class FirebaseNotificationController extends Controller
     */
 
     if (
-        strtolower($source)
-        === 'android'
+    strtolower($source)
+    === 'android'
     ) {
 
         $message = [
@@ -322,8 +322,29 @@ class FirebaseNotificationController extends Controller
                 'token' =>
                     $token,
 
+                'notification' => [
+
+                    'title' =>
+                        $title,
+
+                    'body' =>
+                        $body,
+                ],
+
                 'data' =>
                     $data,
+
+                'android' => [
+
+                    'priority' =>
+                        'high',
+
+                    'notification' => [
+
+                        'sound' =>
+                            'default',
+                    ],
+                ],
             ],
         ];
 

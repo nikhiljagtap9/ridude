@@ -7584,30 +7584,30 @@ class DriverTripController extends Controller
     }
 
 
-    // function sendTestNotification(){
+    function sendTestNotification(){
         
-    //    // $firebaseController = new FirebaseNotificationController();
-    //     $fcmnoti = new FirebaseNotificationController();
-    //   //  $token = $verifySingleBus->fcm_no;
-    //     $token = 'dWqoSJTSR1Ghho6oQEiekI:APA91bHUHrLw4PNe1bnDNDdqZOYkVS3Sw1xeazZhJFk2VzM2s2pgVZCddz_G52lBmpV1KK0dDZLcnGbtaAd55OXzGt4OrsUz7lQ7zpRdgkbSbgGSaVTGah4';
-    //     $imageUrl = '';
-    //     $source = '';
-    //     $action = '';
-    //     $actionDestination = '';
-    //     $title = 'test notification';
-    //     $body = 'This is a test notification';
-    //     $result = $fcmnoti->sendSingleNotification(
-    //         $title, 
-    //         $body, 
-    //         $imageUrl, 
-    //         $source, 
-    //         $action, 
-    //         $actionDestination, 
-    //         $token
-    //     );
+       // $firebaseController = new FirebaseNotificationController();
+        $fcmnoti = new FirebaseNotificationController();
+      //  $token = $verifySingleBus->fcm_no;
+        $token = 'dB38OBSeQCizN-YvxCd7Cy:APA91bFGJYfiwLm3JPTog9oznQlQ01qDbGyB42R-2vVn6XbA0kT89T2rkO2-9FZOwHXw4pofIsEq8fIwj0Fr08xJPonNX_2hxGX4nD3VIG-wPRJQXZdBzJE';
+        $imageUrl = '';
+        $source = '';
+        $action = '';
+        $actionDestination = '';
+        $title = 'test notification';
+        $body = 'This is a test notification';
+        $result = $fcmnoti->sendSingleNotification(
+            $title, 
+            $body, 
+            $imageUrl, 
+            $source, 
+            $action, 
+            $actionDestination, 
+            $token
+        );
 
-    //     dd($result);
-    // }
+        dd($result);
+    }
 
 }    
     
