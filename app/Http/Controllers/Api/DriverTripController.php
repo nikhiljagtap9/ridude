@@ -92,6 +92,20 @@ class DriverTripController extends Controller
                     'exists:cities,id',
                 ],
 
+                /*
+                * NEW:
+                * Mobile device timezone.
+                *
+                * Example:
+                * Asia/Kolkata
+                * America/New_York
+                * Europe/London
+                */
+                'timezone' => [
+                    'required',
+                    'timezone',
+                ],
+
 
                 /*
                 * Home
@@ -191,9 +205,12 @@ class DriverTripController extends Controller
                     'max:8',
                 ],
             ]);
-            
+
+
             /*
-              Selected city does not belong to selected state.   
+            |--------------------------------------------------------------------------
+            | Selected city does not belong to selected state
+            |--------------------------------------------------------------------------
             */
 
             $cityExists =
@@ -220,6 +237,7 @@ class DriverTripController extends Controller
                         'Selected city does not belong to selected state.'
                 ], 422);
             }
+
 
             /*
             |--------------------------------------------------------------------------
@@ -260,6 +278,92 @@ class DriverTripController extends Controller
                             'Shift end time must be after shift start time.',
                     ], 422);
                 }
+            }
+
+
+            /*
+            |--------------------------------------------------------------------------
+            | NEW: Convert Local Trip Date / Time To UTC
+            |--------------------------------------------------------------------------
+            |
+            | Mobile sends:
+            |
+            | commute_date      = 2026-12-18
+            | shift_start_time  = 10:00
+            | timezone          = Asia/Kolkata
+            |
+            | Backend converts:
+            |
+            | 2026-12-18 10:00 Asia/Kolkata
+            |
+            | To:
+            |
+            | 2026-12-18 04:30:00 UTC
+            |
+            | The original local date/time is NOT changed.
+            |
+            */
+
+            $homeToWorkUtc = null;
+
+            $workToHomeUtc = null;
+
+
+            /*
+            |--------------------------------------------------------------------------
+            | HOME -> WORK UTC
+            |--------------------------------------------------------------------------
+            */
+
+            if (
+                in_array(
+                    $request->direction,
+                    [
+                        'home_to_work',
+                        'both',
+                    ],
+                    true
+                )
+            ) {
+
+                $homeToWorkUtc =
+                    Carbon::createFromFormat(
+                        'Y-m-d H:i',
+                        $request->commute_date
+                        . ' '
+                        . $request->shift_start_time,
+                        $request->timezone
+                    )
+                    ->utc();
+            }
+
+
+            /*
+            |--------------------------------------------------------------------------
+            | WORK -> HOME UTC
+            |--------------------------------------------------------------------------
+            */
+
+            if (
+                in_array(
+                    $request->direction,
+                    [
+                        'work_to_home',
+                        'both',
+                    ],
+                    true
+                )
+            ) {
+
+                $workToHomeUtc =
+                    Carbon::createFromFormat(
+                        'Y-m-d H:i',
+                        $request->commute_date
+                        . ' '
+                        . $request->shift_end_time,
+                        $request->timezone
+                    )
+                    ->utc();
             }
 
 
@@ -442,7 +546,7 @@ class DriverTripController extends Controller
                 ?? config(
                     'ridude.default_available_seats',
                     3
-                );   
+                );
 
 
             /*
@@ -596,7 +700,7 @@ class DriverTripController extends Controller
                     $request->state_id,
 
                 'city_id' =>
-                    $request->city_id,    
+                    $request->city_id,
 
                 'workplace_name' =>
                     $request->workplace_name,
@@ -626,7 +730,7 @@ class DriverTripController extends Controller
                         true
                     )
                         ? $request->shift_end_time
-                        : null,    
+                        : null,
 
                 'available_seats' =>
                     $seats,
@@ -736,8 +840,30 @@ class DriverTripController extends Controller
                         ],
 
                         [
+                            /*
+                            * Original local departure time.
+                            */
                             'departure_time' =>
                                 $homeToWorkTime,
+
+
+                            /*
+                            |--------------------------------------------------------------------------
+                            | NEW: UTC Departure
+                            |--------------------------------------------------------------------------
+                            */
+
+                            'departure_utc' =>
+                                $homeToWorkUtc
+                                    ->format(
+                                        'Y-m-d H:i:s'
+                                    ),
+
+                            /*
+                            * Original mobile timezone.
+                            */
+                            'timezone' =>
+                                $request->timezone,
 
 
                             /*
@@ -750,7 +876,7 @@ class DriverTripController extends Controller
                                 $request->state_id,
 
                             'city_id' =>
-                                $request->city_id,    
+                                $request->city_id,
 
                             'start_address' =>
                                 $request->home_address,
@@ -866,8 +992,30 @@ class DriverTripController extends Controller
                         ],
 
                         [
+                            /*
+                            * Original local departure time.
+                            */
                             'departure_time' =>
                                 $workToHomeTime,
+
+
+                            /*
+                            |--------------------------------------------------------------------------
+                            | NEW: UTC Departure
+                            |--------------------------------------------------------------------------
+                            */
+
+                            'departure_utc' =>
+                                $workToHomeUtc
+                                    ->format(
+                                        'Y-m-d H:i:s'
+                                    ),
+
+                            /*
+                            * Original mobile timezone.
+                            */
+                            'timezone' =>
+                                $request->timezone,
 
 
                             /*
@@ -897,7 +1045,7 @@ class DriverTripController extends Controller
                                 $request->state_id,
 
                             'city_id' =>
-                                $request->city_id,    
+                                $request->city_id,
 
                             'destination_address' =>
                                 $request->home_address,
@@ -1277,6 +1425,17 @@ class DriverTripController extends Controller
                     'exists:cities,id',
                 ],
 
+                /*
+                |--------------------------------------------------------------------------
+                | NEW: Timezone
+                |--------------------------------------------------------------------------
+                */
+
+                'timezone' => [
+                    'required',
+                    'timezone',
+                ],
+
                 'home_address' => [
                     'required',
                     'string',
@@ -1393,16 +1552,27 @@ class DriverTripController extends Controller
             | 4 Hour Restriction
             |--------------------------------------------------------------------------
             |
-            | Check CURRENT saved trip time.
+            | Check CURRENT saved trip UTC time.
             |
             */
 
+            if (
+                empty(
+                    $trip->departure_utc
+                )
+            ) {
+
+                return response()->json([
+                    'status' => false,
+                    'message' =>
+                        'Trip UTC departure time not found.',
+                ], 422);
+            }
+
+
             $existingTripDateTime =
-                Carbon::createFromFormat(
-                    'Y-m-d H:i:s',
-                    $trip->trip_date
-                    . ' '
-                    . $trip->departure_time,
+                Carbon::parse(
+                    $trip->departure_utc,
                     config('app.timezone')
                 );
 
@@ -1517,6 +1687,15 @@ class DriverTripController extends Controller
             |--------------------------------------------------------------------------
             | New Trip Date / Time
             |--------------------------------------------------------------------------
+            |
+            | Mobile sends local:
+            |
+            | commute_date = 2026-12-18
+            | shift_time   = 16:00
+            | timezone     = Asia/Kolkata
+            |
+            | First create datetime using mobile timezone.
+            |
             */
 
             $newTripDateTime =
@@ -1525,12 +1704,36 @@ class DriverTripController extends Controller
                     $request->commute_date
                     . ' '
                     . $request->shift_time,
-                    config('app.timezone')
+                    $request->timezone
                 );
 
 
-            if (
+            /*
+            |--------------------------------------------------------------------------
+            | NEW: Convert New Trip Time To UTC
+            |--------------------------------------------------------------------------
+            */
+
+            $newTripUtc =
                 $newTripDateTime
+                    ->copy()
+                    ->utc();
+
+
+            /*
+            |--------------------------------------------------------------------------
+            | Check New Trip Time Is Future
+            |--------------------------------------------------------------------------
+            |
+            | App timezone is UTC:
+            |
+            | config/app.php
+            | 'timezone' => 'UTC'
+            |
+            */
+
+            if (
+                $newTripUtc
                     ->lessThanOrEqualTo($now)
             ) {
 
@@ -1640,6 +1843,29 @@ class DriverTripController extends Controller
                             $request->shift_time
                         )->format('H:i:s'),
 
+
+                    /*
+                    |--------------------------------------------------------------------------
+                    | NEW: UTC Departure
+                    |--------------------------------------------------------------------------
+                    */
+
+                    'departure_utc' =>
+                        $newTripUtc
+                            ->format(
+                                'Y-m-d H:i:s'
+                            ),
+
+                    /*
+                    |--------------------------------------------------------------------------
+                    | NEW: Original User Timezone
+                    |--------------------------------------------------------------------------
+                    */
+
+                    'timezone' =>
+                        $request->timezone,
+
+
                     'start_name' =>
                         'Home',
 
@@ -1700,6 +1926,29 @@ class DriverTripController extends Controller
                             'H:i',
                             $request->shift_time
                         )->format('H:i:s'),
+
+
+                    /*
+                    |--------------------------------------------------------------------------
+                    | NEW: UTC Departure
+                    |--------------------------------------------------------------------------
+                    */
+
+                    'departure_utc' =>
+                        $newTripUtc
+                            ->format(
+                                'Y-m-d H:i:s'
+                            ),
+
+                    /*
+                    |--------------------------------------------------------------------------
+                    | NEW: Original User Timezone
+                    |--------------------------------------------------------------------------
+                    */
+
+                    'timezone' =>
+                        $request->timezone,
+
 
                     'start_name' =>
                         $request->workplace_name

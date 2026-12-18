@@ -15,7 +15,7 @@ class AutoAllocateRiders extends Command
 
 
     protected $description =
-        'Allocate current date pending rider requests to best matching driver trips.';
+        'Allocate pending rider requests to best matching driver trips within the UTC allocation window.';
 
 
     public function handle(
@@ -24,26 +24,45 @@ class AutoAllocateRiders extends Command
 
         /*
         |--------------------------------------------------------------------------
-        | Current Date
+        | Current UTC Time
         |--------------------------------------------------------------------------
+        |
+        | All allocation time comparisons are now performed in UTC.
+        |
         */
 
-        $today =
-            Carbon::now(
-                config('app.timezone')
-            )
-            ->toDateString();
+        $now = Carbon::now(config('app.timezone'));
+      //  dd($now);
+        //  dd([
+        //         'timezone' => config('app.timezone'),
+        //         'now' => Carbon::now(config('app.timezone'))->format('Y-m-d H:i:s'),
+        //     ]);
 
 
-            dd([
-                'timezone' => config('app.timezone'),
-                'now' => Carbon::now(config('app.timezone'))->format('Y-m-d H:i:s'),
-            ]);
+
+        $allocationWindowEnd =
+            $now
+                ->copy()
+                ->addHours(4);
+
 
         /*
         |--------------------------------------------------------------------------
-        | Get Only Today's Pending Rider Requests
+        | Get Pending Rider Requests Inside 4 Hour UTC Window
         |--------------------------------------------------------------------------
+        |
+        | requested_trip_utc example:
+        |
+        | Rider local:
+        | 2026-12-18 10:00 Asia/Kolkata
+        |
+        | Stored:
+        | 2026-12-18 04:30:00 UTC
+        |
+        | Cron will process only requests whose UTC trip time is:
+        |
+        | now <= requested_trip_utc <= now + 4 hours
+        |
         */
 
         $pendingRequests =
@@ -67,24 +86,32 @@ class AutoAllocateRiders extends Command
             )
 
             ->whereNotNull(
-                'requested_trip_date'
+                'requested_trip_utc'
             )
 
             ->whereNotNull(
                 'requested_direction'
             )
 
-            /*
-             * IMPORTANT:
-             * Only current date requests
-             */
-            ->whereDate(
-                'requested_trip_date',
-                $today
+            ->whereBetween(
+                'requested_trip_utc',
+                [
+                    $now
+                        ->copy()
+                        ->format(
+                            'Y-m-d H:i:s'
+                        ),
+
+                    $allocationWindowEnd
+                        ->copy()
+                        ->format(
+                            'Y-m-d H:i:s'
+                        ),
+                ]
             )
 
             ->orderBy(
-                'created_at',
+                'requested_trip_utc',
                 'asc'
             )
 
@@ -103,8 +130,23 @@ class AutoAllocateRiders extends Command
         ) {
 
             $this->info(
-                'No pending rider requests found for today: '
-                . $today
+                'No pending rider requests found inside UTC allocation window.'
+            );
+
+            Log::info(
+                'No rider requests inside allocation window',
+                [
+                    'utc_now' =>
+                        $now->format(
+                            'Y-m-d H:i:s'
+                        ),
+
+                    'utc_window_end' =>
+                        $allocationWindowEnd
+                            ->format(
+                                'Y-m-d H:i:s'
+                            ),
+                ]
             );
 
             return
@@ -128,12 +170,12 @@ class AutoAllocateRiders extends Command
                 /*
                  * allocateBestTrip() will check:
                  *
-                 * 1. Same date
+                 * 1. Matching UTC trip time
                  * 2. Same direction
                  * 3. Workplace match
                  * 4. Seat availability
                  * 5. Driver route
-                 * 6. Trip is inside 4-hour allocation window
+                 * 6. Driver trip is valid for allocation
                  */
 
                 $result =
@@ -158,6 +200,8 @@ class AutoAllocateRiders extends Command
                     $this->info(
                         'Rider allocated: '
                         . $request->id
+                        . ' | trip_id: '
+                        . $result['trip_id']
                     );
 
 
@@ -170,6 +214,15 @@ class AutoAllocateRiders extends Command
                             'requested_trip_date' =>
                                 $request
                                     ->requested_trip_date,
+
+                            'requested_trip_utc' =>
+                                $request
+                                    ->requested_trip_utc,
+
+                            'timezone' =>
+                                $request
+                                    ->timezone
+                                ?? null,
 
                             'requested_direction' =>
                                 $request
@@ -199,12 +252,12 @@ class AutoAllocateRiders extends Command
                     |
                     | Examples:
                     |
-                    | - No driver available
-                    | - Trip still more than 4 hours away
+                    | - No matching driver
                     | - No seats
                     | - Route mismatch
+                    | - Driver trip unavailable
                     |
-                    | Cron will retry after 10 minutes.
+                    | Cron will retry again.
                     |
                     */
 
@@ -232,6 +285,15 @@ class AutoAllocateRiders extends Command
                             'requested_trip_date' =>
                                 $request
                                     ->requested_trip_date,
+
+                            'requested_trip_utc' =>
+                                $request
+                                    ->requested_trip_utc,
+
+                            'timezone' =>
+                                $request
+                                    ->timezone
+                                ?? null,
 
                             'requested_direction' =>
                                 $request
@@ -261,6 +323,16 @@ class AutoAllocateRiders extends Command
                         'requested_trip_date' =>
                             $request
                                 ->requested_trip_date
+                                ?? null,
+
+                        'requested_trip_utc' =>
+                            $request
+                                ->requested_trip_utc
+                                ?? null,
+
+                        'timezone' =>
+                            $request
+                                ->timezone
                                 ?? null,
 
                         'requested_direction' =>

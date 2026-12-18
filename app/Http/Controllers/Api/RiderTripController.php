@@ -328,7 +328,7 @@ class RiderTripController extends Controller
     // }
 
     public function requestRide(
-        Request $request
+    Request $request
     ) {
         try {
 
@@ -365,6 +365,17 @@ class RiderTripController extends Controller
                     'required',
                     'integer',
                     'exists:cities,id',
+                ],
+
+                /*
+                |--------------------------------------------------------------------------
+                | NEW: Timezone
+                |--------------------------------------------------------------------------
+                */
+
+                'timezone' => [
+                    'required',
+                    'timezone',
                 ],
 
                 /*
@@ -827,6 +838,45 @@ class RiderTripController extends Controller
 
                 /*
                 |--------------------------------------------------------------------------
+                | NEW: Get Relevant Local Time
+                |--------------------------------------------------------------------------
+                */
+
+                $requestedTime =
+                    $direction === 'home_to_work'
+                        ? $shiftStartTime
+                        : $shiftEndTime;
+
+
+                /*
+                |--------------------------------------------------------------------------
+                | NEW: Convert Rider Local Date / Time To UTC
+                |--------------------------------------------------------------------------
+                |
+                | Example:
+                |
+                | trip_date = 2026-12-18
+                | time      = 10:00
+                | timezone  = Asia/Kolkata
+                |
+                | UTC:
+                | 2026-12-18 04:30:00
+                |
+                */
+
+                $requestedTripUtc =
+                    Carbon::createFromFormat(
+                        'Y-m-d H:i',
+                        $request->trip_date
+                        . ' '
+                        . $requestedTime,
+                        $request->timezone
+                    )
+                    ->utc();
+
+
+                /*
+                |--------------------------------------------------------------------------
                 | Insert Pending Rider Request
                 |--------------------------------------------------------------------------
                 */
@@ -852,6 +902,26 @@ class RiderTripController extends Controller
 
                         'requested_trip_date' =>
                             $request->trip_date,
+
+
+                        /*
+                        |--------------------------------------------------------------------------
+                        | NEW: Requested UTC Date Time
+                        |--------------------------------------------------------------------------
+                        */
+
+                        'requested_trip_utc' =>
+                            $requestedTripUtc
+                                ->format(
+                                    'Y-m-d H:i:s'
+                                ),
+
+                        /*
+                        * Original mobile timezone.
+                        */
+                        'timezone' =>
+                            $request->timezone,
+
 
                         'requested_direction' =>
                             $direction,
@@ -973,6 +1043,7 @@ class RiderTripController extends Controller
             */
 
             DB::commit();
+
 
             /*
             |--------------------------------------------------------------------------
@@ -1119,6 +1190,17 @@ class RiderTripController extends Controller
                     'required',
                     'integer',
                     'exists:cities,id',
+                ],
+
+                /*
+                |--------------------------------------------------------------------------
+                | NEW: Timezone
+                |--------------------------------------------------------------------------
+                */
+
+                'timezone' => [
+                    'required',
+                    'timezone',
                 ],
 
                 'shift_start_time' => [
@@ -1322,6 +1404,23 @@ class RiderTripController extends Controller
 
             /*
             |--------------------------------------------------------------------------
+            | NEW: Convert Rider Local Date / Time To UTC
+            |--------------------------------------------------------------------------
+            */
+
+            $requestedTripUtc =
+                Carbon::createFromFormat(
+                    'Y-m-d H:i',
+                    $request->trip_date
+                    . ' '
+                    . $requestedTime,
+                    $request->timezone
+                )
+                ->utc();
+
+
+            /*
+            |--------------------------------------------------------------------------
             | Check Duplicate
             |--------------------------------------------------------------------------
             |
@@ -1432,6 +1531,29 @@ class RiderTripController extends Controller
 
                     'requested_trip_date' =>
                         $request->trip_date,
+
+
+                    /*
+                    |--------------------------------------------------------------------------
+                    | NEW: UTC Requested Trip Date Time
+                    |--------------------------------------------------------------------------
+                    */
+
+                    'requested_trip_utc' =>
+                        $requestedTripUtc
+                            ->format(
+                                'Y-m-d H:i:s'
+                            ),
+
+                    /*
+                    |--------------------------------------------------------------------------
+                    | NEW: Original User Timezone
+                    |--------------------------------------------------------------------------
+                    */
+
+                    'timezone' =>
+                        $request->timezone,
+
 
                     'requested_direction' =>
                         $request->direction,

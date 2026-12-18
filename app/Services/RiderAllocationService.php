@@ -1206,6 +1206,26 @@ class RiderAllocationService
 
             /*
             |--------------------------------------------------------------------------
+            | Requested Trip UTC Required
+            |--------------------------------------------------------------------------
+            */
+
+            if (
+                empty(
+                    $request->requested_trip_utc
+                )
+            ) {
+
+                return [
+                    'status' => false,
+                    'message' =>
+                        'Requested trip UTC time is missing.',
+                ];
+            }
+
+
+            /*
+            |--------------------------------------------------------------------------
             | Requested Rider Shift Time
             |--------------------------------------------------------------------------
             |
@@ -1288,20 +1308,34 @@ class RiderAllocationService
 
             /*
             |--------------------------------------------------------------------------
+            | Normalize Requested UTC
+            |--------------------------------------------------------------------------
+            */
+
+            $requestedTripUtc =
+                Carbon::parse(
+                    $request->requested_trip_utc,
+                    config('app.timezone')
+                )
+                ->format(
+                    'Y-m-d H:i:s'
+                );
+
+
+            /*
+            |--------------------------------------------------------------------------
             | Candidate Trips
             |--------------------------------------------------------------------------
             |
             | Match:
             |
-            | 1. Same date
+            | 1. Same UTC departure
             | 2. Same direction
-            | 3. Same shift/departure time
-            | 4. Same workplace
-            | 5. Scheduled trip
-            | 6. Inside 4-hour window
-            | 7. Scheduled trip
-            | 8. Seat available
-            | 9. Closest driver route
+            | 3. Same workplace
+            | 4. Scheduled trip
+            | 5. Inside 4-hour window
+            | 6. Seat available
+            | 7. Closest driver route
             |
             | State / City NOT matched here.
             |
@@ -1312,10 +1346,15 @@ class RiderAllocationService
                     'trips'
                 )
 
+                /*
+                |--------------------------------------------------------------------------
+                | NEW: Match UTC Trip Date + Time
+                |--------------------------------------------------------------------------
+                */
+
                 ->where(
-                    'trip_date',
-                    $request
-                        ->requested_trip_date
+                    'departure_utc',
+                    $requestedTripUtc
                 )
 
                 ->where(
@@ -1324,15 +1363,13 @@ class RiderAllocationService
                         ->requested_direction
                 )
 
-                ->whereTime(
-                    'departure_time',
-                    '=',
-                    $requestedTime
-                )
-
                 ->where(
                     'status',
                     'scheduled'
+                )
+
+                ->whereNotNull(
+                    'departure_utc'
                 )
 
                 ->whereNotNull(
@@ -1457,21 +1494,19 @@ class RiderAllocationService
             |
             | Example:
             |
-            | Trip Time = 18:00
+            | Driver departure UTC = 10:30
             |
-            | 13:50 -> Not Eligible
-            | 14:00 -> Eligible
-            | 15:00 -> Eligible
-            | 17:50 -> Eligible
-            | 18:00 -> Not Eligible
+            | 06:29 -> Not Eligible
+            | 06:30 -> Eligible
+            | 07:30 -> Eligible
+            | 10:29 -> Eligible
+            | 10:30 -> Not Eligible
             |
             */
 
             $now =
                 Carbon::now(
-                    config(
-                        'app.timezone'
-                    )
+                    config('app.timezone')
                 );
 
 
@@ -1482,20 +1517,31 @@ class RiderAllocationService
                     function ($trip) use ($now) {
 
                         /*
-                        * Complete trip datetime
+                        |--------------------------------------------------------------------------
+                        | Departure UTC Required
+                        |--------------------------------------------------------------------------
+                        */
+
+                        if (
+                            empty(
+                                $trip->departure_utc
+                            )
+                        ) {
+
+                            return false;
+                        }
+
+
+                        /*
+                        |--------------------------------------------------------------------------
+                        | Driver Departure UTC
+                        |--------------------------------------------------------------------------
                         */
 
                         $tripDateTime =
-                            Carbon::createFromFormat(
-                                'Y-m-d H:i:s',
-
-                                $trip->trip_date
-                                . ' '
-                                . $trip->departure_time,
-
-                                config(
-                                    'app.timezone'
-                                )
+                            Carbon::parse(
+                                $trip->departure_utc,
+                                config('app.timezone')
                             );
 
 
@@ -1513,9 +1559,11 @@ class RiderAllocationService
                         /*
                         * Eligible:
                         *
-                        * now >= departure - 4 hours
+                        * now >= departure UTC - 4 hours
+                        *
                         * AND
-                        * now < departure
+                        *
+                        * now < departure UTC
                         */
 
                         return
@@ -1646,25 +1694,11 @@ class RiderAllocationService
                     continue;
                 }
 
+
                 /*
                 |--------------------------------------------------------------------------
                 | Maximum Allowed Pickup Distance From Driver Route
                 |--------------------------------------------------------------------------
-                |
-                | Rider pickup location must be within the configured maximum
-                | distance from the driver's existing route.
-                |
-                | Example:
-                |
-                | Maximum Allowed Distance = 1.00 mile
-                |
-                | 0.30 miles -> Eligible
-                | 0.85 miles -> Eligible
-                | 1.00 mile  -> Eligible
-                | 1.20 miles -> Rejected
-                |
-                | This prevents unnecessary driver detours.
-                |
                 */
 
                 $maxPickupDistance =
@@ -1842,28 +1876,84 @@ class RiderAllocationService
 
                     /*
                     |--------------------------------------------------------------------------
-                    | Recheck Trip Time
+                    | Recheck Trip UTC Time
                     |--------------------------------------------------------------------------
                     |
-                    | Candidate was selected before transaction.
-                    | Recheck same requested shift time after locking.
+                    | Driver departure_utc must still match
+                    | rider requested_trip_utc.
                     |
                     */
 
-                    $tripDepartureTime =
+                    if (
+                        empty(
+                            $trip->departure_utc
+                        )
+                    ) {
+
+                        DB::rollBack();
+
+                        continue;
+                    }
+
+
+                    $tripDepartureUtc =
                         Carbon::parse(
-                            $trip
-                                ->departure_time
+                            $trip->departure_utc,
+                            config('app.timezone')
                         )
                         ->format(
-                            'H:i:s'
+                            'Y-m-d H:i:s'
                         );
 
 
                     if (
-                        $tripDepartureTime
+                        $tripDepartureUtc
                         !==
-                        $requestedTime
+                        $requestedTripUtc
+                    ) {
+
+                        DB::rollBack();
+
+                        continue;
+                    }
+
+
+                    /*
+                    |--------------------------------------------------------------------------
+                    | Recheck 4 Hour Allocation Window
+                    |--------------------------------------------------------------------------
+                    |
+                    | This is rechecked after locking the trip.
+                    |
+                    */
+
+                    $lockedTripDateTime =
+                        Carbon::parse(
+                            $trip->departure_utc,
+                            config('app.timezone')
+                        );
+
+
+                    $lockedAllocationStart =
+                        $lockedTripDateTime
+                            ->copy()
+                            ->subHours(4);
+
+
+                    $lockedNow =
+                        Carbon::now(
+                            config('app.timezone')
+                        );
+
+
+                    if (
+                        $lockedNow->lt(
+                            $lockedAllocationStart
+                        )
+                        ||
+                        $lockedNow->gte(
+                            $lockedTripDateTime
+                        )
                     ) {
 
                         DB::rollBack();
@@ -1966,77 +2056,63 @@ class RiderAllocationService
 
                     /*
                     |--------------------------------------------------------------------------
-                    | Recheck Rider Requested Time
+                    | Recheck Rider Requested UTC
+                    |--------------------------------------------------------------------------
+                    */
+
+                    if (
+                        empty(
+                            $pendingRequest
+                                ->requested_trip_utc
+                        )
+                    ) {
+
+                        DB::rollBack();
+
+
+                        return [
+                            'status' => false,
+
+                            'message' =>
+                                'Rider requested UTC trip time not found.',
+                        ];
+                    }
+
+
+                    $lockedRequestedTripUtc =
+                        Carbon::parse(
+                            $pendingRequest
+                                ->requested_trip_utc,
+                            config('app.timezone')
+                        )
+                        ->format(
+                            'Y-m-d H:i:s'
+                        );
+
+
+                    if (
+                        $lockedRequestedTripUtc
+                        !==
+                        $tripDepartureUtc
+                    ) {
+
+                        DB::rollBack();
+
+                        continue;
+                    }
+
+
+                    /*
+                    |--------------------------------------------------------------------------
+                    | Recheck Direction
                     |--------------------------------------------------------------------------
                     */
 
                     if (
                         $pendingRequest
                             ->requested_direction
-                        === 'home_to_work'
-                    ) {
-
-                        $lockedRequestedTime =
-                            $pendingRequest
-                                ->shift_start_time
-                                ?? null;
-
-
-                    } elseif (
-                        $pendingRequest
-                            ->requested_direction
-                        === 'work_to_home'
-                    ) {
-
-                        $lockedRequestedTime =
-                            $pendingRequest
-                                ->shift_end_time
-                                ?? null;
-
-
-                    } else {
-
-                        DB::rollBack();
-
-
-                        return [
-                            'status' => false,
-
-                            'message' =>
-                                'Invalid rider trip direction.',
-                        ];
-                    }
-
-
-                    if (
-                        !$lockedRequestedTime
-                    ) {
-
-                        DB::rollBack();
-
-
-                        return [
-                            'status' => false,
-
-                            'message' =>
-                                'Rider shift time not found.',
-                        ];
-                    }
-
-
-                    $lockedRequestedTime =
-                        Carbon::parse(
-                            $lockedRequestedTime
-                        )
-                        ->format(
-                            'H:i:s'
-                        );
-
-
-                    if (
-                        $lockedRequestedTime
                         !==
-                        $tripDepartureTime
+                        $trip->direction
                     ) {
 
                         DB::rollBack();
@@ -2167,7 +2243,6 @@ class RiderAllocationService
                     }
 
 
-
                     /*
                     |--------------------------------------------------------------------------
                     | Send Allocation Notifications
@@ -2291,11 +2366,16 @@ class RiderAllocationService
                             'requested_direction' =>
                                 $request
                                     ->requested_direction
-                                    ?? null,
+                                ?? null,
 
                             'requested_time' =>
                                 $requestedTime
-                                    ?? null,
+                                ?? null,
+
+                            'requested_trip_utc' =>
+                                $request
+                                    ->requested_trip_utc
+                                ?? null,
 
                             'message' =>
                                 $e->getMessage(),
