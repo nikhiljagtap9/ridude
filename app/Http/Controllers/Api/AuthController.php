@@ -399,12 +399,24 @@ class AuthController extends Controller
     {
         try {
 
+            $user = $request->user();
+
+            /*
+            |--------------------------------------------------------------------------
+            | Clear FCM Token
+            |--------------------------------------------------------------------------
+            */
+
+            $user->update([
+                'fcm_token' => null,
+                'device_type' => null,
+            ]);
+
             /*
             * Delete current device/token only
             */
-            $request->user()
-                ->currentAccessToken()
-                ->delete();
+            $user->currentAccessToken()
+                 ->delete();
 
             return response()->json([
                 'status' => true,
@@ -502,6 +514,16 @@ class AuthController extends Controller
                 'terms_accepted' => [
                     'required',
                     'accepted'
+                ],
+
+                'fcm_token' => [
+                    'nullable',
+                    'string',
+                ],
+
+                'device_type' => [
+                    'nullable',
+                    'in:android,ios',
                 ],
 
                 /*
@@ -820,6 +842,12 @@ class AuthController extends Controller
                     $request->role === 'driver'
                         ? 'under_review'
                         : 'approved',
+
+                'fcm_token' =>
+                    $request->fcm_token,
+
+                'device_type' =>
+                    $request->device_type,
 
                 'submitted_at' =>
                     now(),
