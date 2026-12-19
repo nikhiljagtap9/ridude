@@ -5452,26 +5452,27 @@ class DriverTripController extends Controller
 
         try {
 
-            $trip = DB::table('trips')
+            $trip =
+                DB::table('trips')
 
-                ->where(
-                    'id',
-                    $tripId
-                )
+                    ->where(
+                        'id',
+                        $tripId
+                    )
 
-                ->where(
-                    'driver_id',
-                    $user->id
-                )
+                    ->where(
+                        'driver_id',
+                        $user->id
+                    )
 
-                ->where(
-                    'status',
-                    'active'
-                )
+                    ->where(
+                        'status',
+                        'active'
+                    )
 
-                ->lockForUpdate()
+                    ->lockForUpdate()
 
-                ->first();
+                    ->first();
 
 
             if (!$trip) {
@@ -5497,22 +5498,22 @@ class DriverTripController extends Controller
                     'trip_riders'
                 )
 
-                ->where(
-                    'trip_id',
-                    $tripId
-                )
+                    ->where(
+                        'trip_id',
+                        $tripId
+                    )
 
-                ->where(
-                    'booking_status',
-                    'confirmed'
-                )
+                    ->where(
+                        'booking_status',
+                        'confirmed'
+                    )
 
-                ->where(
-                    'ride_status',
-                    'picked_up'
-                )
+                    ->where(
+                        'ride_status',
+                        'picked_up'
+                    )
 
-                ->exists();
+                    ->exists();
 
 
             if ($pendingDropoff) {
@@ -5586,6 +5587,67 @@ class DriverTripController extends Controller
 
             /*
             |--------------------------------------------------------------------------
+            | Get Riders
+            |--------------------------------------------------------------------------
+            |
+            | SAME query will be used for:
+            |
+            | 1. Notification
+            | 2. API response
+            |
+            | No extra rider query required.
+            |
+            */
+
+            $riders =
+                DB::table('trip_riders as tr')
+
+                    ->join(
+                        'users as u',
+                        'u.id',
+                        '=',
+                        'tr.rider_id'
+                    )
+
+                    ->where(
+                        'tr.trip_id',
+                        $tripId
+                    )
+
+                    ->where(
+                        'tr.booking_status',
+                        'completed'
+                    )
+
+                    ->orderBy(
+                        'tr.stop_order',
+                        'asc'
+                    )
+
+                    ->select(
+
+                        'tr.stop_order as sequence',
+
+                        'tr.id as trip_rider_id',
+
+                        'tr.rider_id',
+
+                        'u.full_name as rider_name',
+
+                        'u.email as rider_email',
+
+                        'tr.fare_amount',
+
+                        'u.fcm_token',
+
+                        'u.device_type'
+                    )
+
+                    ->get();
+
+
+            /*
+            |--------------------------------------------------------------------------
             | Trip Completed Notifications
             |--------------------------------------------------------------------------
             */
@@ -5639,40 +5701,13 @@ class DriverTripController extends Controller
             |--------------------------------------------------------------------------
             */
 
-            $riders =
-                DB::table('trip_riders as tr')
-
-                    ->join(
-                        'users as u',
-                        'u.id',
-                        '=',
-                        'tr.rider_id'
-                    )
-
-                    ->where(
-                        'tr.trip_id',
-                        $tripId
-                    )
-
-                    ->where(
-                        'tr.booking_status',
-                        'completed'
-                    )
-
-                    ->whereNotNull(
-                        'u.fcm_token'
-                    )
-
-                    ->select(
-                        'u.id',
-                        'u.fcm_token',
-                        'u.device_type'
-                    )
-
-                    ->get();
-
-
             foreach ($riders as $rider) {
+
+                if (empty($rider->fcm_token)) {
+
+                    continue;
+                }
+
 
                 try {
 
@@ -5695,7 +5730,7 @@ class DriverTripController extends Controller
                                 $tripId,
 
                             'rider_id' =>
-                                $rider->id,
+                                $rider->rider_id,
 
                             'message' =>
                                 $e->getMessage(),
@@ -5705,16 +5740,93 @@ class DriverTripController extends Controller
             }
 
 
+            /*
+            |--------------------------------------------------------------------------
+            | Prepare Riders For Response
+            |--------------------------------------------------------------------------
+            |
+            | Remove notification-only fields.
+            | Collection map does NOT execute another DB query.
+            |
+            */
+
+            $tripRiders =
+                $riders
+                    ->map(function ($rider) {
+
+                        return [
+
+                            'sequence' =>
+                                (int) $rider->sequence,
+
+                            'trip_rider_id' =>
+                                (int) $rider->trip_rider_id,
+
+                            'rider_id' =>
+                                (int) $rider->rider_id,
+
+                            'rider_name' =>
+                                $rider->rider_name,
+
+                            'rider_email' =>
+                                $rider->rider_email,
+
+                            'fare_amount' =>
+                                $rider->fare_amount,
+                        ];
+                    })
+                    ->values();
+
+
+            /*
+            |--------------------------------------------------------------------------
+            | Success Response
+            |--------------------------------------------------------------------------
+            */
+
             return response()->json([
-                'status' => true,
+
+                'status' =>
+                    true,
+
                 'message' =>
-                    'Trip completed successfully.'
-            ]);
+                    'Trip completed successfully.',
+
+                'data' => [
+
+                    'trip' => [
+
+                        'trip_id' =>
+                            (int) $tripId,
+
+                        'trip_date' =>
+                            $trip->trip_date,
+
+                        'direction' =>
+                            $trip->direction,
+
+                        'start_time' =>
+                            $trip->departure_time,
+
+                        'status' =>
+                            'completed',
+                    ],
+
+                    'riders' =>
+                        $tripRiders,
+                ],
+
+            ], 200);
 
 
         } catch (Throwable $e) {
 
-            DB::rollBack();
+            if (
+                DB::transactionLevel() > 0
+            ) {
+
+                DB::rollBack();
+            }
 
 
             \Log::error(
