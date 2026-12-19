@@ -2020,15 +2020,15 @@ class RiderTripController extends Controller
 
                 'tr.pickup_address',
 
-                'tr.pickup_latitude',
+               // 'tr.pickup_latitude',
 
-                'tr.pickup_longitude',
+               // 'tr.pickup_longitude',
 
                 'tr.dropoff_address',
 
-                'tr.dropoff_latitude',
+               // 'tr.dropoff_latitude',
 
-                'tr.dropoff_longitude',
+               // 'tr.dropoff_longitude',
 
                 'tr.distance_miles',
 

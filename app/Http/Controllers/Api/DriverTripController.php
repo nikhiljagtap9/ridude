@@ -2972,6 +2972,178 @@ class DriverTripController extends Controller
         }
     }
 
+    private function getHomeToWorkStartTimeData(
+    $trip,
+    $riders
+): array {
+
+    $response = [
+        'start_trip_time' =>
+            null,
+
+        'start_trip_message' =>
+            null,
+
+        'total_buffer_minutes' =>
+            null,
+
+        'total_required_minutes' =>
+            null,
+    ];
+
+
+    if (
+        $trip->direction
+        !== 'home_to_work'
+        ||
+        empty(
+            $trip->estimated_duration_minutes
+        )
+    ) {
+
+        return $response;
+    }
+
+
+    /*
+    |--------------------------------------------------------------------------
+    | Driver Original Route Duration
+    |--------------------------------------------------------------------------
+    */
+
+    $driverDuration =
+        (float)
+        $trip->estimated_duration_minutes;
+
+
+    /*
+    |--------------------------------------------------------------------------
+    | Buffer 1 - Rush Hour
+    |--------------------------------------------------------------------------
+    */
+
+    $rushHourBuffer =
+        $driverDuration
+        * 0.35;
+
+
+    /*
+    |--------------------------------------------------------------------------
+    | Buffer 2 - Arrive 10 Minutes Early
+    |--------------------------------------------------------------------------
+    */
+
+    $arrivalBuffer =
+        10;
+
+
+    /*
+    |--------------------------------------------------------------------------
+    | Buffer 3 - 5 Minutes Per Rider
+    |--------------------------------------------------------------------------
+    */
+
+    $riderCount =
+        $riders
+            ->where(
+                'booking_status',
+                'confirmed'
+            )
+            ->count();
+
+
+    $riderBuffer =
+        $riderCount
+        * 5;
+
+
+    /*
+    |--------------------------------------------------------------------------
+    | Total Buffer
+    |--------------------------------------------------------------------------
+    */
+
+    $totalBuffer =
+        $rushHourBuffer
+        +
+        $arrivalBuffer
+        +
+        $riderBuffer;
+
+
+    /*
+    |--------------------------------------------------------------------------
+    | Total Required Minutes
+    |--------------------------------------------------------------------------
+    */
+
+    $totalRequiredMinutes =
+        (int)
+        round(
+            $driverDuration
+            +
+            $totalBuffer
+        );
+
+
+    /*
+    |--------------------------------------------------------------------------
+    | Shift Start Date Time
+    |--------------------------------------------------------------------------
+    */
+
+    $shiftStartDateTime =
+        Carbon::createFromFormat(
+            'Y-m-d H:i:s',
+            $trip->trip_date
+            . ' '
+            . $trip->departure_time,
+            $trip->timezone
+            ?? config('app.timezone')
+        );
+
+
+    /*
+    |--------------------------------------------------------------------------
+    | Driver Must Leave At
+    |--------------------------------------------------------------------------
+    */
+
+    $startTripDateTime =
+        $shiftStartDateTime
+            ->copy()
+            ->subMinutes(
+                $totalRequiredMinutes
+            );
+
+
+    return [
+
+        'start_trip_time' =>
+            $startTripDateTime
+                ->format(
+                    'h:i A'
+                ),
+
+        'start_trip_message' =>
+            'You need to leave by '
+            . $startTripDateTime
+                ->format(
+                    'h:i A'
+                )
+            . ' to arrive at work on time.',
+
+        'total_buffer_minutes' =>
+            round(
+                $totalBuffer,
+                1
+            ),
+
+        'total_required_minutes' =>
+            $totalRequiredMinutes,
+    ];
+}
+
     public function myTrips(Request $request)
     {
         try {
@@ -3041,6 +3213,8 @@ class DriverTripController extends Controller
                         't.direction',
 
                         't.departure_time',
+
+                        't.timezone',
 
                         't.start_address',
 
@@ -3313,19 +3487,19 @@ class DriverTripController extends Controller
 
                                             'tr.pickup_address',
 
-                                            'tr.pickup_latitude',
+                                          //  'tr.pickup_latitude',
 
-                                            'tr.pickup_longitude',
+                                          //  'tr.pickup_longitude',
 
                                             'tr.dropoff_address',
 
-                                            'tr.dropoff_latitude',
+                                          //  'tr.dropoff_latitude',
 
-                                            'tr.dropoff_longitude',
+                                          //  'tr.dropoff_longitude',
 
-                                            'tr.estimated_pickup_time',
+                                           // 'tr.estimated_pickup_time',
 
-                                            'tr.stop_order',
+                                           // 'tr.stop_order',
 
                                             'tr.booking_status',
 
@@ -3511,6 +3685,31 @@ class DriverTripController extends Controller
 
                                 $trip->seats_available =
                                     $seatsAvailable;
+
+
+                                /*
+|--------------------------------------------------------------------------
+| Home To Work Start Time
+|--------------------------------------------------------------------------
+*/
+
+$startTimeData =
+    $this->getHomeToWorkStartTimeData(
+        $trip,
+        $riders
+    );
+
+// $trip->start_trip_time =
+//     $startTimeData['start_trip_time'];
+
+$trip->start_trip_message =
+    $startTimeData['start_trip_message'];
+
+// $trip->total_buffer_minutes =
+//     $startTimeData['total_buffer_minutes'];
+
+// $trip->total_required_minutes =
+//     $startTimeData['total_required_minutes'];    
 
 
                                 return $trip;
