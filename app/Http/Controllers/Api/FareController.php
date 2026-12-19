@@ -7,6 +7,7 @@ use App\Services\DriverRouteService;
 use App\Services\FareCalculationService;
 use Illuminate\Http\Request;
 use Illuminate\Validation\ValidationException;
+use Illuminate\Support\Facades\DB;
 use Throwable;
 
 class FareController extends Controller
@@ -62,6 +63,18 @@ class FareController extends Controller
             $validated =
                 $request->validate([
 
+                    'state_id' => [
+                       'nullable',
+                       'integer',
+                       'exists:states,id',
+                    ],
+
+                   'city_id' => [
+                       'nullable',
+                       'integer',
+                       'exists:cities,id',
+                    ],
+
                     /*
                      * Pickup
                      */
@@ -105,6 +118,28 @@ class FareController extends Controller
                         'between:-180,180',
                     ],
                 ]);
+
+            /*$validCity =
+                DB::table('cities')
+                  ->where(
+                  'id',
+                  $validated['city_id']
+                )
+                  ->where(
+                   'state_id',
+                   $validated['state_id']
+                )
+               ->exists();
+
+
+            if (!$validCity) {
+
+                return response()->json([
+                   'status' => false,
+                   'message' =>
+                   'Selected city does not belong to the selected state.',
+                ], 422);
+            }    */
 
 
             /*
